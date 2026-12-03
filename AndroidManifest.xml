@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
-    package="com.re.douyinparse" android:versionCode="2010600" android:versionName="2.1.6">
+    package="com.re.douyinparse" android:versionCode="2010900" android:versionName="2.1.9">
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="30"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <!-- 存储权限：Android 9 及以下有效；Android 10 配合 requestLegacyExternalStorage 生效 -->
@@ -20,7 +20,11 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <!-- Android 8.0+ 安装 APK 必需，缺了系统设置里的开关会是灰的 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
-    <application android:label="DY解析器" android:icon="@drawable/ic_launcher" android:roundIcon="@drawable/ic_launcher"
+    <!-- 悬浮窗剪贴板监听：显示悬浮球所需 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+    <!-- 无障碍服务绑定权限：后台监听剪贴板（Android 10+ 焦点限制唯一豁免通道） -->
+    <uses-permission android:name="android.permission.BIND_ACCESSIBILITY_SERVICE"/>
+    <application android:name=".App" android:label="DY解析器" android:icon="@drawable/ic_launcher" android:roundIcon="@drawable/ic_launcher"
         android:usesCleartextTraffic="true"
         android:hardwareAccelerated="true"
         android:largeHeap="true"
@@ -28,6 +32,7 @@
         android:requestLegacyExternalStorage="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode">
             <intent-filter>
@@ -35,12 +40,23 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <activity android:name=".BridgeActivity" android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:finishOnTaskLaunch="true"
+            android:clearTaskOnLaunch="false"
+            android:stateNotNeeded="true"
+            android:taskAffinity="com.re.douyinparse.bridge"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
         <activity android:name=".PlayerActivity" android:exported="true"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode"/>
         <service android:name=".DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync"/>
+        <service android:name=".FloatWindowService"
+            android:exported="false"/>
+        
         <provider
             android:name=".ApkProvider"
             android:authorities="com.re.douyinparse.apk"
@@ -48,6 +64,13 @@
             android:grantUriPermissions="true">
             <grant-uri-permission android:path="update.apk"/>
             <grant-uri-permission android:path="/update.apk"/>
+        </provider>
+        <provider
+            android:name=".MediaProvider"
+            android:authorities="com.re.douyinparse.media"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <grant-uri-permission android:pathPrefix="/media/"/>
         </provider>
     </application>
 </manifest>
