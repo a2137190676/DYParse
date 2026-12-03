@@ -67,6 +67,9 @@ public class Music163Parser {
         public long playSize = 0;
         public String src = "";          // gdstudio / meto
 
+        /** 全部音质档：{标签, url} —— 无损 FLAC / 320 / 192 / 128 按优到差 */
+        public final List<String[]> tracks = new ArrayList<String[]>();
+
         public boolean ok = false;
         public String err = "";
 
@@ -75,6 +78,38 @@ public class Music163Parser {
             if(durationMs <= 0) return "";
             long s = durationMs / 1000;
             return String.format("%d:%02d", s / 60, s % 60);
+        }
+    }
+
+    /** 歌手主页 / 歌单 / 专辑里的单曲条目 */
+    public static class ListTrack {
+        public String id = "";
+        public String name = "";
+        public String artist = "";
+        public String album = "";
+        public String cover = "";
+        public long durationMs = 0;
+        public String songUrl(){
+            return "https://music.163.com/song?id=" + id;
+        }
+    }
+
+    /** 歌手 / 歌单解析结果 */
+    public static class ListResult {
+        public int type = 0;                 // 0 歌单 / 1 歌手 / 2 专辑
+        public String title = "";
+        public String sub = "";              // 副标题（创建者 / 歌手名）
+        public String cover = "";
+        public int total = 0;                // 接口声明的总数
+        public final List<ListTrack> tracks = new ArrayList<ListTrack>();
+        public boolean ok = false;
+        public String err = "";
+        public String typeLabel(){
+            switch(type){
+                case 1: return "歌手";
+                case 2: return "专辑";
+                default: return "歌单";
+            }
         }
     }
 
@@ -93,6 +128,21 @@ public class Music163Parser {
             || s.contains("music.163.com/#/song")
             || s.contains("music.163.com/program")     // 电台节目
             || s.contains("music.163.com/album");      // 专辑
+    }
+
+    /** 歌手主页 / 歌单 / 专辑（含 /m/ 与 # 路由的 mobile 版） */
+    public static boolean isMusic163ListUrl(String u){
+        if(u == null) return false;
+        String s = u.toLowerCase().trim();
+        if(s.startsWith("magnet:") || s.contains(".torrent")) return false;
+        boolean host = s.contains("music.163.com") || s.contains("y.music.163.com")
+                || s.contains("163cn.tv");
+        if(!host) return false;
+        return s.contains("/artist") || s.contains("/#/artist")
+            || s.contains("/playlist") || s.contains("/#/playlist")
+            || s.contains("/album") || s.contains("/#/album")
+            || s.contains("/program") || s.contains("/#/program")
+            || s.contains("/djradio") || s.contains("/#/djradio");
     }
 
     /** 输入是否被网易云解析器接管（URL 或纯数字 ID） */
@@ -181,6 +231,256 @@ public class Music163Parser {
         }
     }
 
+    // ---------------- 歌手主页 / 歌单 / 专辑列表 ----------------
+
+    static final String API_ARTIST_SONGS = "https://music.163.com/api/artist/top/song";
+    static final String API_ARTIST_HEAD  = "https://music.163.com/api/artist/head/info/get";
+    static final String API_PL_V3        = "https://music.163.com/api/v3/playlist/detail";
+
+    /** 解析歌手主页 / 歌单 / 专辑链接，返回可列表的歌曲。绝不抛异常。 */
+    public static ListResult resolveList(String input){
+        ListResult r = new ListResult();
+        try{
+            String s = input == null ? "" : input.trim();
+            if(s.length() == 0){
+                r.err = "请输入网易云歌手主页或歌单链接";
+                return r;
+            }
+            // 短链跟随重定向（歌手/歌单也可能被分享成 163cn.tv）
+            if(s.contains("163cn.tv")){
+                String real = follow(s);
+                Log.i(TAG, "M163L_REDIR " + cut(real, 120));
+                s = real;
+            }
+            String low = s.toLowerCase();
+            String id = "";
+            int p = s.indexOf("id=");
+            if(p >= 0){
+                int st = p + 3;
+                StringBuilder sb = new StringBuilder();
+                for(int k = st; k < s.length(); k++){
+                    char c = s.charAt(k);
+                    if(c >= '0' && c <= '9') sb.append(c);
+                    else break;
+                }
+                id = sb.toString();
+            }
+            if(id.length() == 0){
+                // /m/artist?id= 老链接与 # 路由都走 id=；兜底取最长数字串
+                id = extractId(s);
+            }
+            if(id.length() == 0){
+                r.err = "无法从链接中识别 ID\n请确认是歌手主页或歌单的分享链接";
+                return r;
+            }
+            Log.i(TAG, "M163L_ID id=" + id + " url=" + cut(low, 80));
+
+            if(low.contains("/artist") || low.contains("/#/artist")){
+                resolveArtist(r, id);
+            } else if(low.contains("/album") || low.contains("/#/album")){
+                resolveAlbum(r, id);
+            } else {
+                resolvePlaylist(r, id);
+            }
+        }catch(Throwable t){
+            r.err = "解析异常：" + t.getClass().getSimpleName();
+            Log.i(TAG, "M163L_EX " + t);
+        }
+        return r;
+    }
+
+    /** 歌手主页：/api/artist/top/song 直接给 50 首热门（含完整字段） */
+    static void resolveArtist(ListResult r, String id){
+        String body = get(API_ARTIST_SONGS + "?id=" + id);
+        if(body == null || body.length() < 20){
+            r.err = "网络请求失败：歌手接口无响应\n可能原因：当前网络无法访问网易云接口";
+            return;
+        }
+        try{
+            JSONObject j = new JSONObject(body);
+            JSONArray arr = j.optJSONArray("songs");
+            if(arr == null || arr.length() == 0){
+                r.err = "该歌手没有热门歌曲数据";
+                return;
+            }
+            r.type = 1;
+            for(int i = 0; i < arr.length(); i++){
+                JSONObject t = arr.optJSONObject(i);
+                if(t == null) continue;
+                ListTrack tk = trackFromSongJson(t);
+                if(tk.id.length() == 0) continue;
+                r.tracks.add(tk);
+                if(r.sub.length() == 0) r.sub = tk.artist;
+            }
+            if(r.title.length() == 0 && r.tracks.size() > 0){
+                r.title = r.tracks.get(0).artist;
+            }
+            r.total = r.tracks.size();
+            r.ok = r.tracks.size() > 0;
+            if(!r.ok && r.err.length() == 0) r.err = "该歌手没有可列出的歌曲";
+        }catch(Throwable t){
+            r.err = "歌手数据解析失败";
+            Log.i(TAG, "M163L_ARTIST_ERR " + t.getClass().getSimpleName());
+        }
+    }
+
+    /** 歌单：v3 接口拿 trackIds 全量 + 前 10 首详情，再按 ID 批量补全 */
+    static void resolvePlaylist(ListResult r, String id){
+        String body = get(API_PL_V3 + "?id=" + id);
+        if(body == null || body.length() < 20){
+            r.err = "网络请求失败：歌单接口无响应\n可能原因：当前网络无法访问网易云接口";
+            return;
+        }
+        try{
+            JSONObject j = new JSONObject(body);
+            JSONObject pl = j.optJSONObject("playlist");
+            if(pl == null){
+                r.err = "歌单不存在或已被删除";
+                return;
+            }
+            r.type = 0;
+            r.title = pl.optString("name", "");
+            String cov = pl.optString("coverImgUrl", "");
+            if(cov.length() == 0) cov = pl.optString("coverImgId_str", "");
+            r.cover = cov;
+            JSONObject creator = pl.optJSONObject("creator");
+            if(creator != null){
+                String nick = creator.optString("nickname", "");
+                if(nick.length() > 0) r.sub = "创建者：" + nick;
+            }
+            JSONArray idsArr = pl.optJSONArray("trackIds");
+            JSONArray tracks = pl.optJSONArray("tracks");
+            r.total = idsArr != null ? idsArr.length() : (tracks != null ? tracks.length() : 0);
+            // 前 10 首：接口直接带了完整详情
+            if(tracks != null){
+                for(int i = 0; i < tracks.length(); i++){
+                    JSONObject t = tracks.optJSONObject(i);
+                    if(t == null) continue;
+                    ListTrack tk = trackFromSongJson(t);
+                    if(tk.id.length() > 0) r.tracks.add(tk);
+                }
+            }
+            // 剩下按 trackIds 批量补（一次最多约 1000 首的 ID，接口上限足够）
+            if(idsArr != null && idsArr.length() > r.tracks.size()){
+                List<String> ids = new ArrayList<String>();
+                java.util.Set<String> have = new java.util.HashSet<String>();
+                for(ListTrack tk : r.tracks) have.add(tk.id);
+                for(int i = 0; i < idsArr.length(); i++){
+                    JSONObject o = idsArr.optJSONObject(i);
+                    if(o == null) continue;
+                    String tid = String.valueOf(o.optLong("id", 0));
+                    if(tid.length() > 0 && !have.contains(tid)) ids.add(tid);
+                }
+                if(ids.size() > 0){
+                    List<ListTrack> more = fetchTracksByIds(ids);
+                    r.tracks.addAll(more);
+                }
+            }
+            r.ok = r.tracks.size() > 0;
+            if(!r.ok && r.err.length() == 0) r.err = "歌单里没有歌曲";
+            Log.i(TAG, "M163L_PL n=" + r.tracks.size() + " total=" + r.total);
+        }catch(Throwable t){
+            r.err = "歌单数据解析失败";
+            Log.i(TAG, "M163L_PL_ERR " + t.getClass().getSimpleName());
+        }
+    }
+
+    /** 专辑：album 页面复用歌单 v3 接口拿不到曲目时，走 song/detail 批量补 */
+    static void resolveAlbum(ListResult r, String id){
+        String body = get(API_PL_V3 + "?id=" + id);
+        boolean fromPl = false;
+        if(body != null && body.length() >= 20){
+            try{
+                JSONObject j = new JSONObject(body);
+                JSONObject pl = j.optJSONObject("playlist");
+                if(pl != null){
+                    JSONArray tracks = pl.optJSONArray("tracks");
+                    if(tracks != null && tracks.length() > 0){
+                        r.type = 2;
+                        r.title = pl.optString("name", "");
+                        String cov = pl.optString("coverImgUrl", "");
+                        r.cover = cov;
+                        r.total = tracks.length();
+                        for(int i = 0; i < tracks.length(); i++){
+                            JSONObject t = tracks.optJSONObject(i);
+                            if(t == null) continue;
+                            ListTrack tk = trackFromSongJson(t);
+                            if(tk.id.length() > 0){
+                                r.tracks.add(tk);
+                                if(r.sub.length() == 0) r.sub = tk.artist;
+                            }
+                        }
+                        fromPl = r.tracks.size() > 0;
+                    }
+                }
+            }catch(Throwable t){}
+        }
+        if(!fromPl){
+            r.err = "该专辑暂无歌曲数据";
+        }
+        r.ok = r.tracks.size() > 0;
+    }
+
+    /** song/detail 按 ID 批量拿详情（一次请求一批） */
+    static List<ListTrack> fetchTracksByIds(List<String> ids){
+        List<ListTrack> out = new ArrayList<ListTrack>();
+        if(ids == null || ids.size() == 0) return out;
+        StringBuilder sb = new StringBuilder();
+        sb.append('[');
+        for(int i = 0; i < ids.size(); i++){
+            if(i > 0) sb.append(',');
+            sb.append(ids.get(i));
+        }
+        sb.append(']');
+        try{
+            String body = get(API_DETAIL + "?ids=" + URLEncoder.encode(sb.toString(), "UTF-8"));
+            if(body == null || body.length() < 10) return out;
+            JSONObject j = new JSONObject(body);
+            JSONArray arr = j.optJSONArray("songs");
+            if(arr == null) return out;
+            for(int i = 0; i < arr.length(); i++){
+                JSONObject t = arr.optJSONObject(i);
+                if(t == null) continue;
+                ListTrack tk = trackFromSongJson(t);
+                if(tk.id.length() > 0) out.add(tk);
+            }
+        }catch(Throwable t){
+            Log.i(TAG, "M163L_IDS_ERR " + t.getClass().getSimpleName());
+        }
+        return out;
+    }
+
+    /** 从歌曲 JSON（song/detail、artist/top、playlist tracks 通用结构）抽字段 */
+    static ListTrack trackFromSongJson(JSONObject t){
+        ListTrack tk = new ListTrack();
+        if(t == null) return tk;
+        tk.id = String.valueOf(t.optLong("id", 0));
+        tk.name = t.optString("name", "");
+        tk.durationMs = t.optLong("dt", 0);
+        JSONArray ar = t.optJSONArray("ar");
+        if(ar != null){
+            List<String> names = new ArrayList<String>();
+            for(int i = 0; i < ar.length(); i++){
+                JSONObject a = ar.optJSONObject(i);
+                if(a != null){
+                    String n = a.optString("name", "");
+                    if(n.length() > 0) names.add(n);
+                }
+            }
+            tk.artist = join(names, " / ");
+        }
+        JSONObject al = t.optJSONObject("al");
+        if(al != null){
+            tk.album = al.optString("name", "");
+            String pic = al.optString("picUrl", "");
+            if(pic.length() == 0) pic = al.optString("blurPicUrl", "");
+            tk.cover = pic;
+        }
+        // playlist 的 tracks 有 fee/copyright 字段，vip 曲目直链可能拿不到，
+        // 但列表页不需要直链，留到单曲解析时再处理。
+        return tk;
+    }
+
     // ---------------- 元数据 ----------------
 
     static void fillMeta(Song sg, String id){
@@ -224,7 +524,6 @@ public class Music163Parser {
     }
 
     // ---------------- 直链 ----------------
-
     static void fillAudio(Song sg, String id){
         // 音质优先级（按 App 内置播放器兼容性排序）：
         //   320 -> 192 -> 128  （MP3，播放器能解码，默认首选）
@@ -232,15 +531,48 @@ public class Music163Parser {
         //                       ExoPlayer 部分机型/内核不支持 FLAC 解码，
         //                       所以不作为默认，避免出现「解码失败」）
         String[] brs = new String[]{"320", "192", "128", "999"};
+        // 逐档收集：每档成功都记进 tracks；默认（playUrl）固定留在第一档成功的 MP3
+        String firstUrl = "";
+        String firstBr = "";
         for(int i = 0; i < brs.length; i++){
-            if(tryGds(sg, id, brs[i])) return;
+            Song tmp = new Song();
+            tmp.id = id;
+            if(tryGds(tmp, id, brs[i])){
+                String label = "999".equals(brs[i]) ? "无损 FLAC" : brs[i] + "kbps MP3";
+                boolean dup = false;
+                for(String[] t : sg.tracks){
+                    if(label.equals(t[0]) && tmp.playUrl.equals(t[1])){ dup = true; break; }
+                }
+                if(!dup) sg.tracks.add(new String[]{ label, tmp.playUrl });
+                if(firstUrl.length() == 0){
+                    firstUrl = tmp.playUrl;
+                    firstBr = brs[i];
+                }
+            }
+        }
+        if(firstUrl.length() > 0){
+            sg.playUrl = firstUrl;
+            sg.playBr = firstBr;
+            return;
         }
         Log.i(TAG, "M163_GDS_EMPTY id=" + id);
-
         // 备源 i-meto：两步（拿 detail 里的签名 url，再拉流）
-        if(tryMeto(sg, id)) return;
-
+        if(tryMeto(sg, id)){
+            String label = brLabel(sg.playBr);
+            sg.tracks.add(new String[]{ label, sg.playUrl });
+            return;
+        }
         Log.i(TAG, "M163_ALL_EMPTY id=" + id);
+    }
+
+    /** 码率代号 → 音质标签 */
+    static String brLabel(String br){
+        if(br == null || br.length() == 0) return "未知音质";
+        if("999".equals(br) || "797".equals(br)) return "无损 FLAC";
+        if("320".equals(br)) return "320kbps MP3";
+        if("192".equals(br)) return "192kbps MP3";
+        if("128".equals(br)) return "128kbps MP3";
+        return br + "kbps";
     }
 
     static boolean tryGds(Song sg, String id, String br){
@@ -481,7 +813,25 @@ public class Music163Parser {
             }
             sb.append("\n");
         }
-        sb.append("\n音频直链：\n").append(sg.playUrl);
+        java.util.HashSet<String> seenT = new java.util.HashSet<String>();
+        for(int i = 0; i < sg.tracks.size(); i++){
+            String[] tk = sg.tracks.get(i);
+            if(tk == null || tk.length < 2) continue;
+            String tu = tk[1] == null ? "" : tk[1];
+            if(tu.length() == 0 || !seenT.add(tu)) continue;   // 同音质重复直链只留一条
+            String ql = (tk[0] == null || tk[0].length() == 0) ? ("第 " + (i + 1) + " 档") : tk[0];
+            String slb;
+            if(ql.indexOf("无损") >= 0){
+                slb = "无损";
+            } else {
+                // 「320kbps MP3」→「320K」，与卡片排序表对齐
+                java.util.regex.Matcher mm = java.util.regex.Pattern
+                        .compile("(\\d{2,4})").matcher(ql);
+                slb = mm.find() ? mm.group(1) + "K" : ql.replace(" ", "");
+            }
+            sb.append("【音质直链·").append(slb).append("】").append(tu).append("\n");
+        }
+        sb.append("【音频直链】").append(sg.playUrl);
         return sb.toString();
     }
 
