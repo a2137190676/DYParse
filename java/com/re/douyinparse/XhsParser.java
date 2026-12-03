@@ -30,6 +30,9 @@ public class XhsParser {
         public long durMs = 0;
         public long likeCount = 0;
         public String playUrl = "";
+        /** 配乐（music/musicInfo 字段，本地兜底路径） */
+        public String musicUrl = "";
+        public String musicTitle = "";
         public List<String[]> gears = new ArrayList<String[]>();
         public List<String> images = new ArrayList<String>();
 
@@ -524,6 +527,13 @@ public class XhsParser {
         if(ii != null){
             n.likeCount = numOf(ii.optString("likedCount", "0"));
         }
+        // 配乐：music / musicInfo（本地兜底路径也尝试抓）
+        JSONObject mi = note.optJSONObject("music");
+        if(mi == null) mi = note.optJSONObject("musicInfo");
+        if(mi != null){
+            n.musicTitle = mi.optString("name", mi.optString("title", ""));
+            n.musicUrl = mi.optString("audioUrl", mi.optString("url", ""));
+        }
         // 作者
         JSONObject u = note.optJSONObject("user");
         if(u != null){
@@ -904,6 +914,10 @@ public class XhsParser {
                 im.append(n.images.get(i));
             }
             kv(b, "i_imgs", im.toString());
+        }
+        if(n.musicUrl != null && n.musicUrl.length() > 0){
+            kv(b, "i_bgm", n.musicUrl);
+            if(n.musicTitle != null && n.musicTitle.length() > 0) kv(b, "i_bgmTitle", n.musicTitle);
         }
         String s = b.toString();
         if(s.endsWith(",")) s = s.substring(0, s.length() - 1);
