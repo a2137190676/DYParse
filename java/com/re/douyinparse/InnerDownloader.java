@@ -111,17 +111,18 @@ public class InnerDownloader {
         return false;
     }
 
-    /** 分片数：默认 8，可在设置里改（KEY_SEG） */
+    /** 分片数：默认 8，可在设置里改（KEY_SEG；0=自动，上限 64，设置弹窗档位对齐）。
+     *  注意 prefs 文件名必须与 MainActivity.SP（"dyp_pref"）一致，否则设置写入永远读不到。 */
     public static int segCount(android.content.Context ctx){
         int n = 8;
         try{
             if(ctx != null){
-                n = ctx.getSharedPreferences("dyp", android.content.Context.MODE_PRIVATE)
+                n = ctx.getSharedPreferences("dyp_pref", android.content.Context.MODE_PRIVATE)
                         .getInt("dl_segments", 8);
             }
         }catch(Throwable t){}
-        if(n < 1) n = 1;
-        if(n > 16) n = 16;
+        if(n < 0) n = 0;   // 0=自动（按文件大小自适应）
+        if(n > 64) n = 64;
         return n;
     }
 
@@ -130,13 +131,30 @@ public class InnerDownloader {
      * 成功返回 true 并已把 .part 改名成 target；不支持 Range / 太小 / 出错返回 false，
      * 由上层回退到原来的单线程续传逻辑。
      */
+    /** 分片连接的 Referer（按平台给，未知回抖音） */
+    private static String segReferer(String url){
+        if(url == null) return "https://www.douyin.com/";
+        if(url.indexOf("tiktok") >= 0 || url.indexOf("tiktokcdn") >= 0) return "https://www.tiktok.com/";
+        if(KsParser.isKsUrl(url)) return "https://www.kuaishou.com/";
+        if(MainActivity.isXDomain(url)) return "https://x.com/";
+        if(url.indexOf("googlevideo.com") >= 0) return "https://www.youtube.com/";
+        if(url.indexOf("bilibili.com") >= 0 || url.indexOf("bilivideo.com") >= 0) return "https://www.bilibili.com/";
+        if(url.indexOf("instagram.com") >= 0 || url.indexOf("cdninstagram.com") >= 0) return "https://www.instagram.com/";
+        if(url.indexOf("xiaohongshu.com") >= 0 || url.indexOf("xhscdn.com") >= 0
+                || url.indexOf("xhslink") >= 0) return "https://www.xiaohongshu.com/";
+        if(url.indexOf("weibo") >= 0) return "https://weibo.com/";
+        if(url.indexOf("v.qq.com") >= 0 || url.indexOf("tc.qq.com") >= 0) return "https://v.qq.com/";
+        if(url.indexOf("weishi") >= 0) return "https://weishi.qq.com/";
+        if(url.indexOf("toutiao.com") >= 0 || url.indexOf("ixigua.com") >= 0) return "https://www.toutiao.com/";
+        if(url.indexOf("haokan") >= 0 || url.indexOf("bdstatic.com") >= 0) return "https://haokan.baidu.com/";
+        return "https://www.douyin.com/";
+    }
     static boolean trySegmented(String url, File target, File part, Cb cb,
                                 Object ttSessionObj, android.content.Context ctx){
         if(url == null) return false;
-        // TikTok 走专用分流，别在这儿抢
-        if(ttSessionObj instanceof TtParser.Session && TtParser.isTtUrl(url)) return false;
-        int segs = segCount(ctx);
-        if(segs <= 1) return false;
+        final boolean isTt = ttSessionObj instanceof TtParser.Session && TtParser.isTtUrl(url);
+        final boolean isBili = url.indexOf("bilivideo.com") >= 0 || url.indexOf("bilibili.com") >= 0;
+        final boolean isApi = url.indexOf("/api/") >= 0;
         // 已经点了暂停/删除，不要再起分片
         if(CANCELED.contains(url)){
             Log.i(TAG, "IDL_SEG_SKIP_CANCELED");
@@ -146,9 +164,23 @@ public class InnerDownloader {
         // 用 Range 探测总长（0-0 拿 Content-Range）
         HttpURLConnection probe = null;
         try{
-            probe = (HttpURLConnection) new URL(url).openConnection();
-            probe.setRequestProperty("User-Agent", MUA);
-            probe.setRequestProperty("Range", "bytes=0-0");
+            if(isTt){
+                // TikTok：走带 Cookie/Referer 的专用连接（不带会话头 CDN 一律 403）
+                probe = TtParser.openRange(ctx, url, (TtParser.Session) ttSessionObj, 0, 0);
+            }else{
+                probe = (HttpURLConnection) new URL(url).openConnection();
+                probe.setRequestProperty("User-Agent", isBili ? BiliParser.UA_DESKTOP : MUA);
+                probe.setRequestProperty("Referer", segReferer(url));
+                if(isBili){
+                    String ck = BiliParser.biliCookie();
+                    if(ck.length() > 0) probe.setRequestProperty("Cookie", ck);
+                }
+                // 服务器中转：探测也必须带 HMAC 鉴权，否则 401
+                if(isApi){
+                    try{ SrvClient.sign(probe, url); }catch(Throwable t){}
+                }
+                probe.setRequestProperty("Range", "bytes=0-0");
+            }
             probe.setConnectTimeout(15000);
             probe.setReadTimeout(20000);
             int code = probe.getResponseCode();
@@ -171,6 +203,15 @@ public class InnerDownloader {
             Log.i(TAG, "IDL_SEG_SKIP small total=" + total);
             return false;
         }
+        // 分片数：设置 0=自动，按文件大小自适应（约 1MB 一段，封顶 256 段）
+        int segs = segCount(ctx);
+        if(segs == 0){
+            segs = (int)(total / (1024L * 1024L));
+            if(segs < 1) segs = 1;
+            if(segs > 256) segs = 256;
+            Log.i(TAG, "IDL_SEG_AUTO total=" + total + " segs=" + segs);
+        }
+        if(segs <= 1) return false;
         final long fTotal = total;
         final long segSize = (fTotal + segs - 1) / segs;
         Log.i(TAG, "IDL_SEG_START segs=" + segs + " total=" + fTotal + " segSize=" + segSize);
@@ -213,19 +254,29 @@ public class InnerDownloader {
                     HttpURLConnection c = null;
                     java.io.InputStream in = null;
                     try{
-                        c = (HttpURLConnection) new URL(url).openConnection();
-                        c.setRequestProperty("User-Agent", MUA);
-                        c.setRequestProperty("Range", "bytes=" + fFrom + "-" + fTo);
-                        c.setConnectTimeout(20000);
-                        c.setReadTimeout(120000);
-                        String ref = "https://www.douyin.com/";
-                        if(url.indexOf("tiktok") >= 0) ref = "https://www.tiktok.com/";
-                        else if(KsParser.isKsUrl(url)) ref = "https://www.kuaishou.com/";
-                        else if(MainActivity.isXDomain(url)) ref = "https://x.com/";
-                        else if(url.indexOf("googlevideo.com") >= 0) ref = "https://www.youtube.com/";
-                        else if(url.indexOf("bilibili.com") >= 0 || url.indexOf("bilivideo.com") >= 0)
-                            ref = "https://www.bilibili.com/";
-                        c.setRequestProperty("Referer", ref);
+                        final boolean isTt2 = isTt;
+                        final boolean isBili2 = isBili;
+                        final boolean isApi2 = isApi;
+                        final Object ttSes2 = ttSessionObj;
+                        final android.content.Context ctx2 = ctx;
+                        if(isTt2){
+                            // TikTok 分段：专用连接带 Cookie/Referer（不带会话头 CDN 一律 403）
+                            c = TtParser.openRange(ctx2, url, (TtParser.Session) ttSes2, fFrom, fTo);
+                        }else{
+                            c = (HttpURLConnection) new URL(url).openConnection();
+                            c.setRequestProperty("User-Agent", isBili2 ? BiliParser.UA_DESKTOP : MUA);
+                            c.setRequestProperty("Range", "bytes=" + fFrom + "-" + fTo);
+                            c.setConnectTimeout(20000);
+                            c.setReadTimeout(120000);
+                            c.setRequestProperty("Referer", segReferer(url));
+                            if(isBili2){
+                                String ck = BiliParser.biliCookie();
+                                if(ck.length() > 0) c.setRequestProperty("Cookie", ck);
+                            }
+                            if(isApi2){
+                                try{ SrvClient.sign(c, url); }catch(Throwable t){}
+                            }
+                        }
                         int code = c.getResponseCode();
                         if(code != 206 && code != 200){
                             Log.i(TAG, "IDL_SEG_HTTP " + code + " [" + fFrom + "-" + fTo + "]");
