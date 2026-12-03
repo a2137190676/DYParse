@@ -15,6 +15,7 @@
 #   NO_SDCARD     设 1 则不复制到 /sdcard/Download
 #
 set -u
+set -o pipefail
 cd "$(dirname "$0")" || exit 1
 
 ANDROID_JAR="${ANDROID_JAR:-./android.jar}"
@@ -197,8 +198,8 @@ GEN_R=$(find "$BUILD/gen" -name 'R.java' | tr '\n' ' ')
 SRC=$(find java -name '*.java' | tr '\n' ' ')
 echo "       R files: $GEN_R"
 echo "       src: $(echo "$SRC" | wc -w) files"
-javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$ANDROID_JAR" $CP_ARGS -d "$BUILD/obj" \
-  $GEN_R $SRC 2>&1 | grep -v 'warning:' | grep -v 'Note:' || true
+javac -J-Xmx3G -encoding UTF-8 -source 8 -target 8 -bootclasspath "$ANDROID_JAR" $CP_ARGS -d "$BUILD/obj" \
+  $GEN_R $SRC 2>&1 | grep -v 'warning:' | grep -v 'Note:' || { echo '[ERR] javac 异常退出'; exit 11; }
 
 ls "$BUILD"/obj/com/re/douyinparse/*.class >/dev/null 2>&1 || { echo '[ERR] javac 失败'; exit 11; }
 
