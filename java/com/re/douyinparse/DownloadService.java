@@ -35,19 +35,15 @@ public class DownloadService extends Service {
     @Override public void onCreate(){
         super.onCreate();
         inst = this;
+        // 渠道必须先建再 startForeground：Android 12+ 由系统进程异步校验
+        // 前台通知合法性（渠道缺失 / 小图标非法 → CannotPostForegroundServiceNotificationException，
+        // 通过 RemoteServiceException 远端抛出，本地 try-catch 拦不住，直接杀进程）
+        try{ ensureChannel(); }catch(Throwable t){ Log.i("DYP", "DLS_CH_ERR " + t); }
         // 双保险：onCreate 就进前台，不等 onStartCommand 派发（主线程忙时会被延迟）
         try{
             startForeground(NOTIFY_ID, buildNotification(lastTitle, lastText, lastPct, true));
             foregroundStarted = true;
         }catch(Throwable te){ Log.i("DYP", "DLS_FG_CREATE_ERR " + te); }
-        try{
-            NotificationChannel ch = new NotificationChannel(CHANNEL_ID,
-                    "下载", NotificationManager.IMPORTANCE_LOW);
-            ch.setDescription("DYParse 下载进行中");
-            ch.setShowBadge(false);
-            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if(nm != null) nm.createNotificationChannel(ch);
-        }catch(Throwable t){}
         try{
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             if(pm != null){
@@ -56,8 +52,20 @@ public class DownloadService extends Service {
             }
         }catch(Throwable t){}
     }
-
+    /** 建通知渠道（幂等）。必须在任何 startForeground / notify 之前调用，
+     *  否则 Android 12+ 会判「Bad notification for startForeground」并远端崩溃。 */
+    void ensureChannel(){
+        if(android.os.Build.VERSION.SDK_INT < 26) return;
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if(nm == null) return;
+        NotificationChannel ch = new NotificationChannel(CHANNEL_ID,
+                "下载", NotificationManager.IMPORTANCE_LOW);
+        ch.setDescription("DYParse 下载进行中");
+        ch.setShowBadge(false);
+        nm.createNotificationChannel(ch);
+    }
     @Override public int onStartCommand(Intent intent, int flags, int startId){
+        try{ ensureChannel(); }catch(Throwable t){}
         try{
             startForeground(NOTIFY_ID, buildNotification(lastTitle, lastText, lastPct, true));
             foregroundStarted = true;
@@ -129,6 +137,7 @@ public class DownloadService extends Service {
             lastNotifyAt = now;
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if(nm == null) return;
+            ensureChannel();   // 渠道被用户清掉后 notify 会炸，先补上
             nm.notify(NOTIFY_ID, buildNotification(lastTitle, lastText, lastPct, !force));
         }catch(Throwable t){}
     }
@@ -143,10 +152,12 @@ public class DownloadService extends Service {
         }else{
             b = new Notification.Builder(this);
         }
-        b.setSmallIcon(android.R.drawable.stat_sys_download)
+        b.setSmallIcon(R.drawable.ic_launcher)
          .setContentTitle(title == null ? "DYParse 下载" : title)
          .setContentText(text == null ? "" : text)
-         .setOngoing(ongoing);
+         .setOngoing(ongoing)
+         .setPriority(Notification.PRIORITY_LOW)
+         .setCategory(Notification.CATEGORY_PROGRESS);
         if(pct >= 0){
             b.setProgress(100, Math.max(0, Math.min(100, pct)), false);
         }else{
