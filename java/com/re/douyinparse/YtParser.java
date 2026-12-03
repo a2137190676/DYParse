@@ -35,6 +35,8 @@ public class YtParser {
         public String videoUrl = "";   // 服务器解析出的直链（可能 HLS）
         public String audioUrl = "";
         public String err = "";
+        /** 全部视频档 {标签, url} —— Invidious 路径才填充（1080P / 720P ...） */
+        public final List<String[]> gears = new ArrayList<String[]>();
         public String pageUrl = "";
 
         /** 播放列表条目 */
@@ -130,10 +132,13 @@ public class YtParser {
                 v.durationSec = inv.durationSec;
                 v.videoUrl = inv.videoUrl;
                 v.audioUrl = inv.audioUrl;
-                Log.i(TAG, "YT_INV_USED src=" + inv.source + " q=" + inv.qualityHeight + "p");
+                // 多档直链透传：下载时可以选清晰度
+                for(String[] g : inv.gears) v.gears.add(new String[]{ g[0], g[1] });
+                Log.i(TAG, "YT_INV_USED src=" + inv.source + " q=" + inv.qualityHeight + "p"
+                        + " gears=" + v.gears.size());
                 return v;
             }
-Log.i(TAG, "YT_INV_FALLBACK " + (inv == null ? "null" : inv.err));
+            Log.i(TAG, "YT_INV_FALLBACK " + (inv == null ? "null" : inv.err));
         }catch(Throwable t){
             Log.i(TAG, "YT_INV_WRAP_ERR " + t);
         }
