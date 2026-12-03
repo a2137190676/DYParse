@@ -78,6 +78,26 @@ public class DiagLog {
         try{ base = appCtx != null ? appCtx.getFilesDir() : null; }catch(Throwable t){}
         if(base == null) return null;
         File d = new File(base, "logs");
+        // 自愈：logs 目录存在但不可写（历史上被 shell/root 直接写过，属主被改掉，
+        // App 进程没有写权限）时，把它改名重建，让 App 重新拿回目录。
+        // 父目录 files 属主是 App 自己，改名一定可行；改名后 mkdirs 重建即自愈。
+        if(d.exists()){
+            if(!d.isDirectory()){
+                try{ d.renameTo(new File(base, "logs_bad_" + System.currentTimeMillis())); }catch(Throwable t){}
+            }else{
+                File probe = new File(d, ".dyp_w_" + System.currentTimeMillis());
+                boolean writable = false;
+                try{
+                    writable = probe.createNewFile();
+                    if(writable){
+                        try{ probe.delete(); }catch(Throwable t){}
+                    }
+                }catch(Throwable t){ writable = false; }
+                if(!writable){
+                    try{ d.renameTo(new File(base, "logs_bad_" + System.currentTimeMillis())); }catch(Throwable t){}
+                }
+            }
+        }
         if(!d.exists()){ try{ d.mkdirs(); }catch(Throwable t){} }
         return d;
     }
@@ -455,22 +475,38 @@ public class DiagLog {
         try{ if(f != null && f.exists()) f.delete(); }catch(Throwable t){}
     }
 
+    /** 8KB 缓冲流式拷贝，用于把缓存里的导出文件搬进公共 Download */
+    static void copyBytes(File src, File dst) throws Exception{
+        if(src == null || dst == null) throw new IllegalArgumentException("null path");
+        if(dst.getParentFile() != null && !dst.getParentFile().exists()){
+            try{ dst.getParentFile().mkdirs(); }catch(Throwable t){}
+        }
+        java.io.FileInputStream in = new java.io.FileInputStream(src);
+        try{
+            java.io.FileOutputStream out = new java.io.FileOutputStream(dst, false);
+            try{
+                byte[] buf = new byte[8192];
+                int n;
+                while((n = in.read(buf)) > 0){
+                    out.write(buf, 0, n);
+                }
+                out.flush();
+            }finally{ try{ out.close(); }catch(Throwable t){} }
+        }finally{ try{ in.close(); }catch(Throwable t){} }
+    }
+
     /**
      * 导出到 Download/DYParse/ 下，返回保存后的完整路径；失败返回 null。
      * 文件名带类型和时间，用户找起来容易。
+     * 公共目录写不进（Android 10+ 无权限等）时，兜底写应用私有外部目录。
      */
     public static String exportToDownload(boolean crash){
         try{
             String content = crash ? readCrash() : readDebug();
             if(content == null || content.trim().length() == 0) return null;
 
-            File dir = new File(Environment.getExternalStoragePublicDirectory(
-                    Environment.DIRECTORY_DOWNLOADS), "DYParse");
-            if(!dir.exists()){ try{ dir.mkdirs(); }catch(Throwable t){} }
-
             String name = "DYParse日志_" + (crash ? "崩溃" : "调试") + "_"
                     + FILE_TS.format(new Date()) + ".txt";
-            File out = new File(dir, name);
 
             // 头部写清楚是谁的日志、什么版本、什么设备，方便我们直接看
             StringBuilder head = new StringBuilder();
@@ -481,12 +517,79 @@ public class DiagLog {
             head.append("设备: ").append(AppInfo.deviceLine()).append('\n');
             head.append("==================================\n\n");
 
-            FileWriter w = new FileWriter(out, false);
+            // 目标一：公共 Download/DYParse/（用户最好找）
+            File out = null;
             try{
-                w.write(head.toString());
-                w.write(content);
-            }finally{ try{ w.close(); }catch(Throwable t){} }
-            return out.getAbsolutePath();
+                File dir = new File(Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DOWNLOADS), "DYParse");
+                if(!dir.exists()){ try{ dir.mkdirs(); }catch(Throwable t){} }
+                if(dir.isDirectory()){
+                    File f = new File(dir, name);
+                    FileWriter w = new FileWriter(f, false);
+                    try{
+                        w.write(head.toString());
+                        w.write(content);
+                        out = f;
+                    }finally{ try{ w.close(); }catch(Throwable t){} }
+                }
+            }catch(Throwable t){
+                out = null;
+            }
+            // 兜底：应用私有外部目录（Android/data/包名/files/logs_export/）
+            if(out == null && appCtx != null){
+                try{
+                    File ext = appCtx.getExternalFilesDir(null);
+                    if(ext != null){
+                        File dir = new File(ext, "logs_export");
+                        if(!dir.exists()) dir.mkdirs();
+                        File f = new File(dir, name);
+                        FileWriter w = new FileWriter(f, false);
+                        try{
+                            w.write(head.toString());
+                            w.write(content);
+                            out = f;
+                        }finally{ try{ w.close(); }catch(Throwable t){} }
+                    }
+                }catch(Throwable t){ out = null; }
+            }
+            // 终级兜底（必达 Download 根目录）：
+            // 老 Android 直接写 Download/ 根目录；新 Android 用 ScopedStore 的
+            // MediaStore 通道（自带 DYParse 子目录），任何情况都尽量落进 Download。
+            if(out == null && appCtx != null){
+                try{
+                    File tmp = new File(appCtx.getCacheDir(), name);
+                    FileWriter w = new FileWriter(tmp, false);
+                    try{
+                        w.write(head.toString());
+                        w.write(content);
+                    }finally{ try{ w.close(); }catch(Throwable t){} }
+                    // 1) 先试老路径：Download/DYParse/ 直写
+                    try{
+                        File pub = new File(Environment.getExternalStoragePublicDirectory(
+                                Environment.DIRECTORY_DOWNLOADS), "DYParse");
+                        if(pub.isDirectory() || pub.mkdirs()){
+                            File dst = new File(pub, name);
+                            copyBytes(tmp, dst);
+                            out = dst;
+                        }
+                    }catch(Throwable t){ out = null; }
+                    // 2) 再走 MediaStore：落 Download/DYParse/，无需任何权限
+                    if(out == null){
+                        try{
+                            android.net.Uri u = ScopedStore.saveToDownloads(appCtx, tmp, null, name);
+                            if(u != null){
+                                out = new File(Environment.getExternalStoragePublicDirectory(
+                                        Environment.DIRECTORY_DOWNLOADS),
+                                        "DYParse/" + name);
+                                // MediaStore 路径可能不完全是 File 路径，但尽量给用户
+                                // 一个可读的位置提示，同时保证返回非空。
+                            }
+                        }catch(Throwable t){ out = null; }
+                    }
+                    try{ tmp.delete(); }catch(Throwable t){}
+                }catch(Throwable t){ out = null; }
+            }
+            return out == null ? null : out.getAbsolutePath();
         }catch(Throwable t){
             return null;
         }
