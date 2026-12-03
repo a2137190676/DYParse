@@ -67,6 +67,10 @@ public class DyLocalParser {
         public String musicUrl = "";
         public String musicTitle = "";
         public String musicAuthor = "";
+        /** 原声（music.is_original=true）：作者自己录的声音 */
+        public String originalUrl = "";
+        public String originalTitle = "";
+        public String originalAuthor = "";
         public long durMs = 0;
         public long createdAt = 0;
         public long likeCount = 0;
@@ -286,12 +290,23 @@ public class DyLocalParser {
             it.liveVideos = okLive;
         }
 
-        // 背景音乐
+        // 音乐：按 is_original 分流——原声进 originalUrl，配乐进 musicUrl
         JSONObject mu = d.optJSONObject("music");
         if(mu != null){
-            it.musicUrl = firstUrl(mu.optJSONObject("play_url"), "url_list");
-            it.musicTitle = str(mu, "title");
-            it.musicAuthor = str(mu, "author");
+            String mUrl = firstUrl(mu.optJSONObject("play_url"), "url_list");
+            String mTitle = str(mu, "title");
+            String mAuthor = str(mu, "author");
+            boolean isOrig = mu.optBoolean("is_original", false)
+                    || mu.optBoolean("is_original_sound", false);
+            if(isOrig){
+                it.originalUrl = mUrl;
+                it.originalTitle = mTitle;
+                it.originalAuthor = mAuthor;
+            } else {
+                it.musicUrl = mUrl;
+                it.musicTitle = mTitle;
+                it.musicAuthor = mAuthor;
+            }
         }
     }
 
@@ -403,6 +418,25 @@ public class DyLocalParser {
                 sb.append("  ").append(g[0]);
                 if(g[2] != null && g[2].length() > 0) sb.append(" · ").append(g[2]);
                 sb.append("\n");
+            }
+        }
+        // 全部画质直链：归纳去重，同画质只保留最优一条（v2.1.8）
+        if(it.gears.size() > 0){
+            java.util.List<String[]> uniq = new java.util.ArrayList<String[]>();
+            java.util.HashSet<String> seenUrl = new java.util.HashSet<String>();
+            java.util.HashSet<String> seenQ = new java.util.HashSet<String>();
+            for(int i = 0; i < it.gears.size(); i++){
+                String[] g = it.gears.get(i);
+                if(g == null || g.length < 2) continue;
+                String u = g[1] == null ? "" : g[1];
+                if(u.length() == 0 || !seenUrl.add(u)) continue;
+                String q = MainActivity.gearNameLabel(g[0]);
+                if(seenQ.add(q)) uniq.add(new String[]{ q, u });
+            }
+            // 每档单独一张卡：卡片右上「复制」只复制该档直链（v2.1.8）
+            for(int i = 0; i < uniq.size(); i++){
+                sb.append("【画质直链·").append(uniq.get(i)[0]).append("】")
+                  .append(uniq.get(i)[1]).append("\n");
             }
         }
         if(it.images.size() > 0){
