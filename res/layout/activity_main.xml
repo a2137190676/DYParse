@@ -89,13 +89,25 @@
                 android:textColor="@color/text_hint" android:textSize="10sp"
                 android:paddingLeft="4dp" android:paddingBottom="8dp"/>
 
-            <EditText android:id="@+id/input"
-                android:layout_width="match_parent" android:layout_height="54dp"
-                android:background="@drawable/input_bg" android:paddingLeft="16dp"
-                android:paddingRight="16dp" android:hint="粘贴分享链接或口令（支持一行一个，批量解析）"
-                android:textColor="@color/text" android:textColorHint="@color/text_hint"
-                android:textSize="14sp" android:maxLines="6" android:minLines="1"
-                android:gravity="center_vertical" android:inputType="textUri|textMultiLine"/>
+            <FrameLayout
+                android:layout_width="match_parent" android:layout_height="wrap_content">
+
+                <EditText android:id="@+id/input"
+                    android:layout_width="match_parent" android:layout_height="54dp"
+                    android:background="@drawable/input_bg" android:paddingLeft="16dp"
+                    android:paddingRight="48dp" android:hint="粘贴分享链接或口令（支持一行一个，批量解析）"
+                    android:textColor="@color/text" android:textColorHint="@color/text_hint"
+                    android:textSize="14sp" android:maxLines="6" android:minLines="1"
+                    android:gravity="center_vertical" android:inputType="textUri|textMultiLine"/>
+
+                <TextView android:id="@+id/btnClearInput"
+                    android:layout_width="36dp" android:layout_height="36dp"
+                    android:layout_gravity="end|center_vertical"
+                    android:layout_marginRight="8dp"
+                    android:background="@drawable/btn_icon" android:gravity="center"
+                    android:text="✕" android:textColor="@color/text_hint" android:textSize="14sp"
+                    android:contentDescription="清空输入"/>
+            </FrameLayout>
 
             <TextView android:id="@+id/btn"
                 android:layout_width="match_parent" android:layout_height="52dp"
@@ -179,6 +191,11 @@
                 android:layout_width="0dp" android:layout_height="44dp" android:layout_weight="1"
                 android:layout_marginLeft="7dp" android:background="@drawable/btn_ghost"
                 android:gravity="center" android:text="下载" android:textColor="@color/text"
+                android:textSize="13sp"/>
+            <TextView android:id="@+id/btnGear"
+                android:layout_width="0dp" android:layout_height="44dp" android:layout_weight="1"
+                android:layout_marginLeft="7dp" android:background="@drawable/btn_ghost"
+                android:gravity="center" android:text="画质" android:textColor="@color/text"
                 android:textSize="13sp"/>
             <TextView android:id="@+id/btnFull"
                 android:layout_width="0dp" android:layout_height="44dp" android:layout_weight="1"
