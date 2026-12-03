@@ -1,13 +1,13 @@
 {
-  "tag": "v2.1.6",
-  "name": "v2.1.6",
-  "body": "## v2.1.6\n\n修复一些已知问题。\n\n---\n\n**反馈群：995434160**\n**TG 群：https://t.me/aacaixukun**\n\n- Gitee 下载：https://gitee.com/adaaixianzun/dyparse/releases\n- GitHub 下载：https://github.com/a2137190676/DYParse/releases\n  （GitHub 账号曾被误封，如打不开请走 Gitee）\n",
-  "apk": "https://gitee.com/adaaixianzun/dyparse/releases/download/v2.1.6/DYParse-v2.1.6.apk",
-  "apk_github": "https://github.com/a2137190676/DYParse/releases/download/v2.1.6/DYParse-v2.1.6.apk",
-  "released": "2026-11-27",
+  "tag": "v2.1.9",
+  "name": "v2.1.9",
+  "body": "## v2.1.9\n\n**新增**\n- 悬浮球一键识别剪贴板：点击悬浮球自动识别剪贴板链接，自动解析、自动下载，全程后台静默执行\n- 长按悬浮球弹菜单：输入链接 / 返回应用 / 关闭悬浮窗，直接浮在当前应用上方\n- 设置页新增「大额流量卡」入口（作者恰饭）\n\n**说明**\n- 无需手动开启设置页的「识别剪贴板」：打开悬浮球，点击即识别、即解析、即下载\n- 剪贴板自动解析，解析后自动下载，一条链路完成\n\n---\n\n**反馈群：995434160**\n**TG 群：https://t.me/aacaixukun**\n\n- 下载地址：https://share.feijipan.com/s/c2f2uFaK\n",
+  "apk": "https://share.feijipan.com/s/c2f2uFaK",
+  "apk_github": "https://share.feijipan.com/s/c2f2uFaK",
+  "released": "2026-12-03",
   "upgrade_notice": {
-    "title": "发现新版本 2.1.6",
-    "message": "v2.1.6 已发布：修复一些已知问题。",
-    "until": 2010600
+    "title": "发现新版本 2.1.9",
+    "message": "v2.1.9 已发布：悬浮球点击自动识别剪贴板、自动解析、自动下载，长按弹菜单输入链接。",
+    "until": 2010900
   }
 }
