@@ -28,6 +28,9 @@ public class MiscParser {
         public long durMs = 0;
         public long playCount = 0;
         public String playUrl = "";
+        /** 配乐（微视 feedsList 的 music 字段） */
+        public String musicUrl = "";
+        public String musicTitle = "";
         public List<String[]> gears = new ArrayList<String[]>();
         public List<String> images = new ArrayList<String>();
 
@@ -182,6 +185,18 @@ public class MiscParser {
             it.playUrl = norm(f.optString("videoUrl", ""));
             it.cover = norm(f.optString("videoCover", ""));
             it.durMs = f.optLong("videoDuration", 0) * 1000L;
+            // 配乐：musicUrl / music / song 等字段（微视 feedsList 结构，尽量多探测）
+            JSONObject mu = f.optJSONObject("music");
+            if(mu != null){
+                it.musicUrl = mu.optString("url", mu.optString("audioUrl", ""));
+                it.musicTitle = mu.optString("name", mu.optString("title", ""));
+            }
+            if(it.musicUrl.length() == 0){
+                it.musicUrl = f.optString("musicUrl", f.optString("music_url", f.optString("songUrl", "")));
+            }
+            if(it.musicTitle.length() == 0){
+                it.musicTitle = f.optString("musicName", f.optString("songName", ""));
+            }
             JSONObject p = f.optJSONObject("poster");
             if(p != null){
                 it.author = p.optString("nick", "");
@@ -586,6 +601,10 @@ public class MiscParser {
         if(it.cover.length() > 0) kv(b, "i_cover", it.cover);
         if(it.playCount > 0) kv(b, "i_stats", "播 " + it.playCount);
         if(it.hasVideo()) kv(b, "i_play", it.playUrl);
+        if(it.musicUrl != null && it.musicUrl.length() > 0){
+            kv(b, "i_bgm", it.musicUrl);
+            if(it.musicTitle != null && it.musicTitle.length() > 0) kv(b, "i_bgmTitle", it.musicTitle);
+        }
         if(it.hasImages()){
             StringBuilder im = new StringBuilder();
             for(int i = 0; i < it.images.size(); i++){
