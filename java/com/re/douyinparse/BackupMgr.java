@@ -52,17 +52,19 @@ public class BackupMgr {
 
     /** 执行全量备份 */
     public static File backup(Context ctx){
-        File out = null;
-        try{
-            File d = bakDir();
-            if(!d.isDirectory()){
-                Log.i(TAG, "BAK_DIR_FAIL " + BAK_DIR);
-                return null;
-            }
-            String ts = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",
-                    java.util.Locale.US).format(new java.util.Date());
-            out = new File(d, "DYParse-backup-" + ts + ".zip");
+        File d = bakDir();
+        String ts = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",
+                java.util.Locale.US).format(new java.util.Date());
+        File out = new File(d, "DYParse-backup-" + ts + ".zip");
+        return backupTo(ctx, out) ? out : null;
+    }
 
+    /** 执行全量备份到指定文件（SAF 导出用：先打包到缓存，再拷贝进用户选的位置） */
+    public static boolean backupTo(Context ctx, File out){
+        try{
+            if(out == null) return false;
+            File p = out.getParentFile();
+            if(p != null && !p.exists()) p.mkdirs();
             java.util.zip.ZipOutputStream zos =
                     new java.util.zip.ZipOutputStream(new FileOutputStream(out));
             int ckCount = 0, prefCount = 0, extraCount = 0;
@@ -153,11 +155,11 @@ public class BackupMgr {
             }
             Log.i(TAG, "BAK_OK ck=" + ckCount + " pref=" + prefCount
                     + " extra=" + extraCount + " -> " + out.getAbsolutePath());
+            return true;
         }catch(Throwable t){
             Log.i(TAG, "BAK_ERR " + t);
-            return null;
+            return false;
         }
-        return out;
     }
 
     /** 从 zip 全量恢复 */
