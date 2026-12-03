@@ -174,6 +174,8 @@ public class YtInvidious {
         public String err = "";
         public String source = "";   // 命中的实例域名，调试用
         public int qualityHeight = 0;
+        /** 全部视频档 {标签, url} —— 最高画质在前（如 2160P / 1440P / 1080P ...） */
+        public final List<String[]> gears = new ArrayList<String[]>();
 
         public boolean ok() {
             return videoUrl.length() > 0;
@@ -268,6 +270,9 @@ public class YtInvidious {
         String fallbackAudio = "";
         int fallbackAudioBr = -1;
 
+        // 收集全部视频档：同一分辨率只保留码率最高、mp4 优先的一条
+        java.util.Map<String, String[]> vmap = new java.util.LinkedHashMap<String, String[]>();
+
         for (String o : items) {
             String type = str(jget(o, "type"));
             String url = str(jget(o, "url"));
@@ -288,6 +293,14 @@ public class YtInvidious {
                     bestVideo = url;
                     bestVideoH = h;
                 }
+                // 多档收集：按分辨率高度分档
+                if (h > 0) {
+                    String key = String.valueOf(h);
+                    String[] old = vmap.get(key);
+                    if (old == null || score > Integer.parseInt(old[2])) {
+                        vmap.put(key, new String[]{ h + "P", url, String.valueOf(score) });
+                    }
+                }
             } else if (type.startsWith("audio")) {
                 boolean m4a = type.indexOf("mp4") >= 0;
                 if (m4a) {
@@ -304,6 +317,17 @@ public class YtInvidious {
             }
         }
         if (bestAudio.length() == 0) bestAudio = fallbackAudio;
+
+        // 分辨率从高到低排进 gears
+        java.util.List<String[]> sorted = new java.util.ArrayList<String[]>(vmap.values());
+        java.util.Collections.sort(sorted, new java.util.Comparator<String[]>(){
+            public int compare(String[] a, String[] b){
+                int ha = Integer.parseInt(a[0].replace("P", ""));
+                int hb = Integer.parseInt(b[0].replace("P", ""));
+                return hb - ha;
+            }
+        });
+        for(String[] g : sorted) r.gears.add(new String[]{ g[0], g[1] });
 
         r.videoUrl = bestVideo;
         r.audioUrl = bestAudio;
