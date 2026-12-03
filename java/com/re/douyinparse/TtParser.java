@@ -748,6 +748,20 @@ public class TtParser {
         return null;
     }
 
+    /** TikTok 分片加速用：带 Cookie/Referer 与 Range 的分段连接（供 InnerDownloader 调用）。
+     *  与 openDownload 同头，只是 Range 由调用方指定段。 */
+    public static HttpURLConnection openRange(Context ctx, String url, Session s,
+                                              long from, long to) throws Exception{
+        HttpURLConnection c = open(ctx, url, s, null);
+        c.setInstanceFollowRedirects(true);
+        c.setRequestProperty("Accept", "*/*");
+        c.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
+        c.setRequestProperty("Sec-Fetch-Dest", "video");
+        c.setRequestProperty("Sec-Fetch-Mode", "no-cors");
+        c.setRequestProperty("Sec-Fetch-Site", "same-site");
+        c.setRequestProperty("Range", "bytes=" + from + "-" + to);
+        return c;
+    }
     /** 读长度：Content-Length 或 Content-Range */
     public static long contentLength(HttpURLConnection c){
         try{
