@@ -418,6 +418,8 @@ public class BiliParser {
         // 返回的 dash.video 里会列出所有允许的档位，我们取 id 最大的那条即可。
         // （循环问不同 qn 没意义，服务端不会因为 qn 调低就给更高画质）
         int[] qns = { 127 };
+        // 每次解析前清空上一轮的 DASH 档位收集
+        synchronized(dashGears){ dashGears.clear(); }
         // ===== 1) DASH（fnval=4048 = DASH + 4K + Dolby + 8K）=====
         for(int qn : qns){
             try{
@@ -437,6 +439,8 @@ public class BiliParser {
                 int bestQ = 0;
                 long bestBw = -1;
                 boolean bestIsAvc = false;
+                // 收集全部视频档（不同 id）：{标签, url}，最高画质在前
+                java.util.Map<Integer, String[]> vmap = new java.util.LinkedHashMap<Integer, String[]>();
                 for(Object vo : (List) vlist){
                     if(!(vo instanceof java.util.Map)) continue;
                     java.util.Map vm = (java.util.Map) vo;
@@ -450,6 +454,15 @@ public class BiliParser {
                     String u = String.valueOf(vm.get("baseUrl") == null ? "" : vm.get("baseUrl"));
                     if(u.length() == 0) u = String.valueOf(vm.get("base_url") == null ? "" : vm.get("base_url"));
                     if(u.length() == 0) continue;
+                    // 多档收集：同 id 保留码率高且 AVC 优先的
+                    String[] old = vmap.get(q);
+                    boolean take = old == null;
+                    if(!take){
+                        long oldBw = Long.parseLong(old[2]);
+                        boolean oldAvc = "1".equals(old[3]);
+                        take = (isAvc && !oldAvc) || (isAvc == oldAvc && bw > oldBw);
+                    }
+                    if(take) vmap.put(q, new String[]{ qualityName(q), u, String.valueOf(bw), isAvc ? "1" : "0" });
                     boolean better;
                     if(q != bestQ){
                         better = q > bestQ;
@@ -462,6 +475,13 @@ public class BiliParser {
                     if(better){
                         bestQ = q; bestBw = bw; bestV = u; bestIsAvc = isAvc;
                     }
+                }
+                // 画质从高到低进 gears
+                java.util.List<Integer> qs = new java.util.ArrayList<Integer>(vmap.keySet());
+                java.util.Collections.sort(qs, java.util.Collections.reverseOrder());
+                for(Integer qi : qs){
+                    String[] g = vmap.get(qi);
+                    if(g != null) dashGears.add(new String[]{ g[0], g[1] });
                 }
                 if(bestV.length() == 0) continue;
                 // 音频轨：优先 Dolby，其次 FLAC，最后普通 audio 里码率最高的
@@ -549,6 +569,8 @@ public class BiliParser {
     static String lastAudioUrl = "";
     static int lastQuality = 0;
     static String lastQualityDesc = "";
+    /** DASH 全部视频档 {标签, url} —— 每次 getPlayUrl 重新收集 */
+    static final java.util.List<String[]> dashGears = new java.util.ArrayList<String[]>();
 
     /** qn → 可读画质名 */
     static String qualityName(int q){
