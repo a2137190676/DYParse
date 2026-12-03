@@ -39,6 +39,15 @@ public class InsParser {
         public long durMs = 0;
         public boolean isVideo = false;
         public boolean local = false;   // true=本地直连解析
+        /** 轮播图（sidecar）多图直链，| 分隔；单图作品为空 */
+        public String images = "";
+        /** 作品配乐：music_asset_info 的 progressive_download_url */
+        public String musicUrl = "";
+        public String musicTitle = "";
+        public String musicAuthor = "";
+        /** 作品原声：original_sound_info 的 progressive_download_url */
+        public String originalUrl = "";
+        public String originalTitle = "";
         public String err = "";
         public boolean ok(){ return mediaUrl.length() > 0; }
     }
@@ -274,6 +283,63 @@ public class InsParser {
                 try{ mt = Integer.parseInt(sb.toString()); }catch(Throwable t){}
             }
             v.isVideo = (mt == 2);
+            // 作品配乐：music_asset_info / original_sound_info（放最前，轮播图也要）
+            int mai = json.indexOf("\"music_asset_info\"", i);
+            if(mai > 0){
+                v.musicUrl = pick(json, mai, "progressive_download_url", null);
+                if(v.musicUrl.length() == 0){
+                    int pu = json.indexOf("\"progressive_download_url\"", mai);
+                    if(pu > 0) v.musicUrl = pickStr(json, pu, "progressive_download_url");
+                }
+                v.musicTitle = pickStr(json, mai, "title");
+                v.musicAuthor = pickStr(json, mai, "display_artist");
+            }
+            if(v.musicUrl.length() == 0){
+                int osi = json.indexOf("\"original_sound_info\"", i);
+                if(osi > 0){
+                    v.musicUrl = pick(json, osi, "progressive_download_url", null);
+                    v.musicTitle = pickStr(json, osi, "original_audio_title");
+                    v.musicAuthor = pickStr(json, osi, "music_creator");
+                }
+            }
+            // 原声独立字段：IG 有 original_sound_info 时背景音乐和原声是两条直链
+            {
+                int osi = json.indexOf("\"original_sound_info\"", i);
+                if(osi > 0){
+                    v.originalUrl = pick(json, osi, "progressive_download_url", null);
+                    v.originalTitle = pickStr(json, osi, "original_audio_title");
+                    if(v.originalTitle.length() == 0) v.originalTitle = pickStr(json, osi, "music_creator");
+                }
+            }
+            // ===== 轮播图（sidecar，media_type=8）：carousel_media[].image_versions2 =====
+            if(mt == 8){
+                StringBuilder ims = new StringBuilder();
+                java.util.HashSet<String> seenImg = new java.util.HashSet<String>();
+                int ci = json.indexOf("\"carousel_media\"", i);
+                if(ci > 0){
+                    int p = ci;
+                    while(true){
+                        int nx = json.indexOf("\"image_versions2\"", p + 1);
+                        if(nx < 0) break;
+                        String u = pick(json, nx, "candidates", "url");
+                        if(u.length() == 0) u = unesc(pickStr(json, nx, "display_url"));
+                        if(u.length() > 0 && seenImg.add(u)){
+                            if(ims.length() > 0) ims.append("|");
+                            ims.append(u);
+                        }
+                        p = nx + 16;
+                        if(ims.toString().split("\\|").length > 40) break;   // 安全上限
+                    }
+                }
+                if(ims.length() > 0){
+                    v.images = ims.toString();
+                    v.mediaUrl = ims.toString().split("\\|")[0];
+                    v.coverUrl = v.mediaUrl;
+                    v.isVideo = false;
+                    v.err = "";
+                    return v;
+                }
+            }
             String video = pick(json, i, "video_versions", "url");
             if(video.length() == 0) video = unesc(pickStr(json, i, "video_url"));
             String img = pick(json, i, "candidates", "url");
@@ -432,8 +498,22 @@ public class InsParser {
             // 视频：走 i_play（播放/下载都取这个）
             b.append("\"i_play\":\"").append(esc(v.mediaUrl)).append("\",");
         }else{
-            // 图文：走 i_imgs（图片队列）
-            b.append("\"i_imgs\":\"").append(esc(v.mediaUrl)).append("\",");
+            // 图文：走 i_imgs（图片队列）；轮播图多张时整串灌入
+            String im = v.images != null && v.images.length() > 0 ? v.images : v.mediaUrl;
+            b.append("\"i_imgs\":\"").append(esc(im)).append("\",");
+        }
+        // 配乐 + 原声：视频/图文都能灌（music_asset_info 背景音乐 / original_sound_info 原声）
+        if(v.musicUrl != null && v.musicUrl.length() > 0){
+            b.append("\"i_bgm\":\"").append(esc(v.musicUrl)).append("\",");
+            if(v.musicTitle != null && v.musicTitle.length() > 0){
+                b.append("\"i_bgmTitle\":\"").append(esc(v.musicTitle)).append("\",");
+            }
+        }
+        if(v.originalUrl != null && v.originalUrl.length() > 0){
+            b.append("\"i_orig\":\"").append(esc(v.originalUrl)).append("\",");
+            if(v.originalTitle != null && v.originalTitle.length() > 0){
+                b.append("\"i_origTitle\":\"").append(esc(v.originalTitle)).append("\",");
+            }
         }
         kv(b, "i_platform", "instagram");
         b.append("\"i_ok\":1}");
