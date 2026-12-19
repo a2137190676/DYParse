@@ -34,7 +34,7 @@ import java.util.Map;
  *   LOGIN_INFO=zzzz
  *
  * 说明：
- *  - 服务器到期 / 关掉内置代理，这些 cookie 依然可用（本地直连解析）
+ *  - 本地直连解析使用
  *  - 支持从浏览器粘贴的 `a=1; b=2` 单行格式，也支持多行 name=value 格式
  *  - 值里允许出现 `=`，只按第一个 `=` 切分
  */
@@ -213,10 +213,24 @@ public class CookieStore {
         }
     }
 
-    /** 读取为有序 Map（保持文件里的行序） */
+    /** 读取为有序 Map（保持文件里的行序）。
+     *  兼容用户手动放置的位置：Android/data 下为空时，
+     *  回退读 /Download/DYParse/<platform>.txt（用户手动导出/放置的完整 Cookie）。 */
     public static Map<String, String> load(Context ctx, String platform){
         Map<String, String> out = new LinkedHashMap<String, String>();
         File f = fileOf(ctx, platform);
+        if(!f.exists() || f.length() == 0){
+            // 回退：用户手动放置的位置
+            try{
+                File alt = new File(android.os.Environment.getExternalStoragePublicDirectory(
+                        android.os.Environment.DIRECTORY_DOWNLOADS),
+                        "DYParse/" + platform + ".txt");
+                if(alt.exists() && alt.length() > 0){
+                    f = alt;
+                    Log.i(TAG, "CK_LOAD_ALT " + platform + " -> " + alt.getAbsolutePath());
+                }
+            }catch(Throwable t){}
+        }
         if(!f.exists() || f.length() == 0) return out;
         FileInputStream fis = null;
         try{
@@ -294,13 +308,12 @@ public class CookieStore {
         return sid != null && sid.length() >= 8;
     }
 
-    /** YouTube 登录态是否够用：SAPISID + __Secure-1PSID 之一 */
+    /** YouTube 登录态是否够用（2026-12-14 最终版）：
+     *  必须含 __Secure-1PSID / __Secure-3PSID（httpOnly 登录标志，访客永远没有）。
+     *  SAPISID/SID/LOGIN_INFO 是 Google 通用会话，访客也有，不能作登录判据。 */
     public static boolean ytReady(Context ctx){
         Map<String, String> m = load(ctx, PLATFORM_YT);
-        boolean sapisid = m.containsKey("SAPISID") || m.containsKey("__Secure-3PAPISID");
-        boolean psid = m.containsKey("__Secure-1PSID") || m.containsKey("SID")
-                || m.containsKey("LOGIN_INFO");
-        return sapisid && psid;
+        return m.containsKey("__Secure-1PSID") || m.containsKey("__Secure-3PSID");
     }
 
     /** B 站登录态是否够用：SESSDATA 存在即可（有它才有 1080P / 大会员清晰度） */
