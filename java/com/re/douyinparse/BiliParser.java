@@ -590,16 +590,9 @@ public class BiliParser {
         }
     }
 
-    /** 服务器中转地址（CDN 直连 403 时兜底）。
-     *  必须带 key（服务器缓存键），否则每次请求都会重新回源。 */
+    /** CDN 直链原样返回（纯本地直连，不再走服务器中转）。 */
     static String biliProxyUrl(Context ctx, String cdnUrl, String aid, String cid){
-        try{
-            String srv = MainActivity.effSrvS(ctx);
-            if(srv.length() == 0) return cdnUrl;
-            String enc = java.net.URLEncoder.encode(cdnUrl, "UTF-8");
-            String key = (aid != null ? aid : "") + "_" + (cid != null && cid.length() > 0 ? cid : "0");
-            return srv + "/api/bili/dl?src=" + enc + "&key=" + key;
-        }catch(Throwable t){ return cdnUrl; }
+        return cdnUrl;
     }
 
     /** 解析 B 站用户主页作品列表（本地 wbi 签名直连）。
@@ -686,6 +679,20 @@ public class BiliParser {
         // DASH 双轨：音频轨单独给出，播放时用 MergingMediaSource 合并
         if(v.audioUrl != null && v.audioUrl.length() > 0){
             b.append(",\"i_audio\":\"").append(esc(v.audioUrl)).append("\"");
+        }
+        synchronized(dashGears){
+            if(dashGears.size() > 1){
+                StringBuilder g = new StringBuilder("[");
+                for(int i = 0; i < dashGears.size(); i++){
+                    String[] gg = dashGears.get(i);
+                    if(i > 0) g.append(",");
+                    g.append("{\"g\":\"").append(esc(gg[0])).append("\",");
+                    g.append("\"q\":0,\"br\":0,\"hdr\":0,\"hevc\":0,\"w\":0,\"h\":0,\"fps\":0,");
+                    g.append("\"u\":\"").append(esc(gg[1])).append("\"}");
+                }
+                g.append("]");
+                b.append(",\"i_gears\":\"").append(esc(g.toString())).append("\"");
+            }
         }
         if(v.qualityDesc != null && v.qualityDesc.length() > 0){
             b.append(",\"i_quality\":\"").append(esc(v.qualityDesc)).append("\"");
