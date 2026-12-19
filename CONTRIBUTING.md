@@ -61,7 +61,7 @@ adb shell am start -n com.re.douyinparse/.MainActivity \
   - `java/com/re/douyinparse/Srv*.java` 是占位版（无真实地址 / 凭据 / 证书）
   - 真版在 `secret_src/`，已 `.gitignore`，绝不进仓库
   - `tools/inject_srv.py` 只在本地构建时注入，不作为仓库源码
-- **发布前必检**：`grep -rn "116.205.105.44" java/` 应为 0 命中；APK 用 `strings` 也应搜不到明文地址
+- **发布前必检**：把真实服务器地址（`secret_srv.txt` 里那一行）代入 `grep -rn "<你的服务器地址>" java/` 应为 0 命中；APK 用 `strings` 也应搜不到明文地址
 - Release 描述与 version.json 的 body 必须带反馈群号 995434160
 
 ## 发布流程
