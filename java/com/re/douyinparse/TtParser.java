@@ -68,6 +68,8 @@ public class TtParser {
         public boolean isLive = false;
         public String err = "";
         public final List<String> images = new ArrayList<String>();
+        /** 画质档位 [label,url,w,h]，用户自选 */
+        public final java.util.List<String[]> gears = new java.util.ArrayList<String[]>();
 
         public boolean hasVideo(){ return playUrl != null && playUrl.length() > 0; }
         public boolean hasImages(){ return !images.isEmpty(); }
@@ -138,6 +140,18 @@ public class TtParser {
                 if(parsed && v.ok()) break;
             }
 
+            // tikwm 补充：网页数据不给实况动轨，BGM 有时也缺；
+            // tikwm 用完整链接能拿到 live_images + music + images。
+            // 页面解析失败时 tikwm 也能独立出结果。
+            boolean needTikwm = !v.ok()
+                    || (!v.images.isEmpty() && !v.isLive)
+                    || v.musicUrl.length() == 0;
+            if(needTikwm){
+                try{ supplementTikwm(real, v); }catch(Throwable t){
+                    Log.i(TAG, "TT_TIKWM_ERR " + t);
+                }
+            }
+
             if(!v.ok() && v.err.length() == 0){
                 v.err = detectBlock(s.lastHtml);
                 if(v.err.length() == 0) v.err = "页面里没找到 itemStruct";
@@ -147,6 +161,104 @@ public class TtParser {
             v.err = "" + t;
         }
         return v;
+    }
+
+
+    /** 下载前补抓实况动轨（解析时没拿到时用） */
+    public static java.util.List<String> fetchLiveUrls(String pageUrl){
+        TtVideo v = new TtVideo();
+        supplementTikwm(pageUrl, v);
+        return v.liveUrls;
+    }
+
+    /** tikwm 补充实况动轨 / BGM / 图集 / 播放地址（完整链接才有效，短链会 code=-1）。
+     *  免费接口限速约 1 次/秒，失败重试 2 次。 */
+    static void supplementTikwm(String pageUrl, TtVideo v){
+        if(pageUrl == null || pageUrl.indexOf("/video/") < 0 && pageUrl.indexOf("/photo/") < 0) return;
+        for(int attempt = 0; attempt < 5; attempt++){
+            try{
+                if(attempt > 0) Thread.sleep(1800);
+                String host = (attempt % 2 == 0) ? "https://www.tikwm.com" : "https://tikwm.com";
+                String api = host + "/api/?hd=1&url="
+                        + java.net.URLEncoder.encode(pageUrl, "UTF-8");
+                HttpURLConnection c = (HttpURLConnection) new URL(api).openConnection();
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(20000);
+                c.setRequestProperty("User-Agent", MUA);
+                c.setRequestProperty("Accept", "application/json");
+                int code = c.getResponseCode();
+                InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+                ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192]; int n;
+                while(in != null && (n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                if(in != null) in.close();
+                c.disconnect();
+                String body = bo.toString("UTF-8");
+                Object root = new MainActivity.JP(body).parse();
+                if(!(root instanceof Map)) continue;
+                Map r = (Map) root;
+                Object dataObj = r.get("data");
+                Log.i(TAG, "TT_TIKWM attempt=" + attempt + " http=" + code
+                        + " code=" + s(r.get("code")) + " data=" + (dataObj instanceof Map));
+                if(!(dataObj instanceof Map)) continue;
+                Map d = (Map) dataObj;
+                if(v.id.length() == 0) v.id = s(d.get("id"));
+                if(v.desc.length() == 0) v.desc = s(d.get("title"));
+                if(v.cover.length() == 0) v.cover = s(d.get("cover"));
+                Object au = d.get("author");
+                if(au instanceof Map && v.author.length() == 0){
+                    v.author = s(((Map) au).get("nickname"));
+                    v.authorId = s(((Map) au).get("unique_id"));
+                }
+                // BGM
+                String mu = s(d.get("music"));
+                if(mu.startsWith("http") && v.musicUrl.length() == 0) v.musicUrl = mu;
+                Object mi = d.get("music_info");
+                if(mi instanceof Map){
+                    if(v.musicTitle.length() == 0) v.musicTitle = s(((Map) mi).get("title"));
+                    if(v.musicAuthor.length() == 0) v.musicAuthor = s(((Map) mi).get("author"));
+                    String mp = s(((Map) mi).get("play"));
+                    if(mp.startsWith("http") && v.musicUrl.length() == 0) v.musicUrl = mp;
+                }
+                // 图集 + 实况动轨（一一对应）
+                Object imgs = d.get("images");
+                Object live = d.get("live_images");
+                if(imgs instanceof List && !((List) imgs).isEmpty()){
+                    if(v.images.isEmpty()){
+                        for(Object o : (List) imgs){
+                            String u = s(o);
+                            if(u.startsWith("http")) v.images.add(u);
+                        }
+                    }
+                    if(live instanceof List && !((List) live).isEmpty()){
+                        v.liveUrls.clear();
+                        boolean any = false;
+                        for(int i = 0; i < v.images.size(); i++){
+                            String u = i < ((List) live).size() ? s(((List) live).get(i)) : "";
+                            if(!u.startsWith("http")) u = "";
+                            v.liveUrls.add(u);
+                            if(u.length() > 0) any = true;
+                        }
+                        v.isLive = any;
+                    }
+                }
+                // 视频播放地址兜底（图集作品的 play 是背景音乐，不能当视频）
+                if(v.playUrl.length() == 0 && v.images.isEmpty()){
+                    String play = s(d.get("hdplay"));
+                    if(!play.startsWith("http")) play = s(d.get("play"));
+                    if(play.startsWith("http")) v.playUrl = play;
+                }
+                int liveN = 0;
+                for(String lu : v.liveUrls) if(lu != null && lu.length() > 0) liveN++;
+                Log.i(TAG, "TT_TIKWM_OK imgs=" + v.images.size() + " live=" + v.isLive
+                        + " liveN=" + liveN + " music=" + (v.musicUrl.length() > 0));
+                // 图集却没拿到动轨：可能是限速返回了残缺数据，再重试
+                if(!v.images.isEmpty() && liveN == 0 && attempt < 4) continue;
+                return;
+            }catch(Throwable t){
+                Log.i(TAG, "TT_TIKWM_TRY_ERR " + t);
+            }
+        }
     }
 
     /** 该 URL 是否属于 TikTok 域 */
@@ -489,6 +601,24 @@ public class TtParser {
 
             // 多码率表：挑 h265 / 最高码率
             Object bi = vd.get("bitrateInfo");
+            if(bi instanceof List){
+                for(Object o : (List) bi){
+                    if(!(o instanceof Map)) continue;
+                    Map bm = (Map) o;
+                    String gu = firstOf(bm.get("PlayAddr"));
+                    if(!gu.startsWith("http")) continue;
+                    long gw = l(bm.get("Width")), gh = l(bm.get("Height"));
+                    if(gw == 0) gw = l(vd.get("width"));
+                    if(gh == 0) gh = l(vd.get("height"));
+                    String label = (gw > 0 && gh > 0)
+                        ? Math.min(gw, gh) + "P" : s(bm.get("GearName"));
+                    if(label.length() == 0) label = "档位" + (v.gears.size() + 1);
+                    boolean dup = false;
+                    for(String[] ex : v.gears) if(ex[1].equals(gu)) dup = true;
+                    if(!dup) v.gears.add(new String[]{label, gu,
+                            String.valueOf(gw), String.valueOf(gh)});
+                }
+            }
             if(bi instanceof List && !((List) bi).isEmpty()){
                 String best = pickBestBitrate((List) bi);
                 if(best.length() > 0){
