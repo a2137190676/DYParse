@@ -60,19 +60,29 @@ public class DypLog {
         return DiagLog.isDebugOn() || isForceOn();
     }
 
+    /** Do not persist temporary media URLs, including URLs inside exception messages. */
+    static String scrubMedia(String msg){
+        if(msg == null || msg.isEmpty()) return msg;
+        if(!msg.contains("googlevideo") && !msg.contains("videoplayback") && !msg.toLowerCase(java.util.Locale.ROOT).contains("googlevideo")) return msg;
+        return msg.replaceAll("(?i)(?:https?://)?[a-z0-9._-]{0,255}googlevideo\\.com[^\\s]*|/videoplayback\\?[^\\s]*", "[YouTube CDN]");
+    }
+
     // ---------- 三个级别 ----------
 
     public static void i(String msg){
+        msg = scrubMedia(msg);
         Log.i(TAG, msg);
         if(shouldWrite()) DiagLog.raw(DiagLog.LEVEL_I, DiagLog.M_APP, msg);
     }
 
     public static void w(String msg){
+        msg = scrubMedia(msg);
         Log.w(TAG, msg);
         if(shouldWrite()) DiagLog.raw(DiagLog.LEVEL_W, DiagLog.M_APP, msg);
     }
 
     public static void e(String msg){
+        msg = scrubMedia(msg);
         Log.e(TAG, msg);
         // 失败一定进两个文件（调试 + 崩溃），和 DiagLog.e 行为一致
         DiagLog.e(DiagLog.M_APP, msg);
@@ -80,18 +90,21 @@ public class DypLog {
 
     /** 带异常的失败 */
     public static void e(String msg, Throwable t){
-        Log.e(TAG, msg, t);
+        msg = scrubMedia(msg);
+        Log.e(TAG, msg + "\n" + scrubMedia(Log.getStackTraceString(t)));
         DiagLog.e(DiagLog.M_APP, msg, t);
     }
 
     /** 调试细节 */
     public static void d(String msg){
+        msg = scrubMedia(msg);
         Log.d(TAG, msg);
         if(shouldWrite()) DiagLog.raw(DiagLog.LEVEL_D, DiagLog.M_APP, msg);
     }
 
     /** 指定模块（解析 / 下载 / 播放 ...），方便日志里分模块看 */
     public static void i(String mod, String msg){
+        msg = scrubMedia(msg);
         Log.i(TAG, "[" + mod + "] " + msg);
         if(shouldWrite()) DiagLog.raw(DiagLog.LEVEL_I, mod, msg);
     }
