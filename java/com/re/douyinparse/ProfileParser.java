@@ -13,7 +13,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 主页列表解析器：走服务器 /api/profile/list。
+ * YouTube 主页直接读取频道的公开页面。其他平台沿用各自的主页入口。
  * 支持：YouTube 频道、TikTok 用户、X 用户主页。
  * 抖音/快手：服务器暂不支持（网页端需签名），返回提示。
  */
@@ -94,6 +94,11 @@ public class ProfileParser {
                 && !u.contains("/note/") && !u.contains("/slides/")){
             return true;
         }
+        // 抖音分享名片页：iesdouyin.com/share/user/xxx（短链展开后就是这种）
+        if(u.contains("iesdouyin.com/share/user/") && !u.contains("/video/")
+                && !u.contains("/note/") && !u.contains("/slides/")){
+            return true;
+        }
         // 快手用户主页：kuaishou.com/profile/xxx 或 live.kuaishou.com/u/xxx
         if((u.contains("kuaishou.com/profile/") || u.contains("live.kuaishou.com/u/"))
                 && !u.contains("/short-video/")){
@@ -104,9 +109,7 @@ public class ProfileParser {
                 .compile("bilibili\\.com/space/\\d{5,12}").matcher(u).find()){
             return true;
         }
-        // YouTube @频道（不带 watch?v= 或 playlist）
-        if((u.contains("youtube.com/@") || u.contains("youtube.com/channel/"))
-                && !u.contains("watch?") && !u.contains("playlist?")){
+        if(YtParser.isYtUrl(url) && !YtCatalog.pageUrl(url, true).isEmpty()){
             return true;
         }
         // TikTok @用户
@@ -605,86 +608,34 @@ public class ProfileParser {
     public static List<ProfileItem> resolveProfile(Context ctx, String url){
         lastErr = "";
         List<ProfileItem> out = new ArrayList<ProfileItem>();
-        HttpURLConnection c = null;
-        try{
-            String srv = MainActivity.effSrvS(ctx);
-            if(srv.length() == 0){
-                lastErr = "无服务器：主页列表需要服务器（解析境外平台）";
-                return null;
-            }
-            String api = srv + "/api/profile/list?url=" + URLEncoder.encode(url, "UTF-8")
-                    + "&uid=" + MainActivity.ytUid(ctx);
-            c = (HttpURLConnection) new URL(api).openConnection();
-            c.setRequestProperty("User-Agent", UA);
-            c.setRequestProperty("Accept", "application/json,*/*");
-            // HMAC 鉴权
-            String ts = String.valueOf(System.currentTimeMillis() / 1000);
-            String nonce = java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-            String path = "/api/profile/list";
-            String msg = path + "\n" + ts + "\n" + nonce;
-            String key = MainActivity.srvHmacKeyS(ctx);
-            if(key.length() > 0){
-                javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
-                mac.init(new javax.crypto.spec.SecretKeySpec(key.getBytes("UTF-8"), "HmacSHA256"));
-                byte[] raw = mac.doFinal(msg.getBytes("UTF-8"));
-                StringBuilder sb = new StringBuilder();
-                for(byte b : raw) sb.append(String.format("%02x", b));
-                c.setRequestProperty("X-TS", ts);
-                c.setRequestProperty("X-NONCE", nonce);
-                c.setRequestProperty("X-SIGN", sb.toString());
-            }
-            c.setConnectTimeout(20000);
-            c.setReadTimeout(120000);   // yt-dlp flat 可能较慢
-            int code = c.getResponseCode();
-            InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
-            ByteArrayOutputStream bo = new ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
-            int n;
-            while((n = in.read(buf)) > 0) bo.write(buf, 0, n);
-            in.close();
-            String body = bo.toString("UTF-8");
-            Log.i(TAG, "PROFILE_HTTP " + code + " len=" + body.length() + " preview=" + body.substring(0, Math.min(150, body.length())));
-            if(code != 200){
-                lastErr = "服务器错误 HTTP " + code;
-                return null;
-            }
-            Object root = XParser.Json.parse(body);
-            if(!(root instanceof java.util.Map)){
-                lastErr = "响应格式错误";
-                return null;
-            }
-            java.util.Map r = (java.util.Map) root;
-            Object okObj = r.get("ok");
-            boolean ok = Boolean.TRUE.equals(okObj) || "true".equals(String.valueOf(okObj));
-            if(!ok){
-                lastErr = String.valueOf(r.get("err"));
-                return null;
-            }
-            Object items = r.get("items");
-            if(items instanceof List){
-                for(Object o : (List) items){
-                    if(!(o instanceof java.util.Map)) continue;
-                    java.util.Map m = (java.util.Map) o;
-                    ProfileItem it = new ProfileItem();
-                    it.id = String.valueOf(m.get("id") == null ? "" : m.get("id"));
-                    it.title = String.valueOf(m.get("title") == null ? "" : m.get("title"));
-                    Object dur = m.get("dur");
-                    it.durSec = dur instanceof Number ? ((Number) dur).longValue() : 0;
-                    it.url = String.valueOf(m.get("url") == null ? "" : m.get("url"));
-                    if(it.id.length() > 0 || it.url.length() > 0) out.add(it);
-                }
-            }
-            if(out.isEmpty()){
-                lastErr = "主页没有作品";
-                return null;
+        if(YtParser.isYtUrl(url)){
+            YtParser.YtVideo catalog = YtCatalog.load(ctx,url,true);
+            if(!catalog.isPlaylist()){ lastErr = catalog.err; return out; }
+            for(YtParser.YtVideo.Item it : catalog.items){
+                ProfileItem item = new ProfileItem();
+                item.plat = "YouTube";
+                item.kind = KIND_VIDEO;
+                item.id = it.id;
+                item.title = it.title;
+                item.durSec = it.durSec;
+                item.url = "https://www.youtube.com/watch?v=" + it.id;
+                item.cover = "https://i.ytimg.com/vi/" + it.id + "/hqdefault.jpg";
+                out.add(item);
             }
             return out;
-        }catch(Throwable t){
-            Log.i(TAG, "PROFILE_ERR " + t);
-            lastErr = "解析异常: " + t;
-            return null;
-        }finally{
-            try{ if(c != null) c.disconnect(); }catch(Throwable t){}
         }
+        // 纯本地直连分派（X / IG 主页本地 API；TikTok 主页走 WebView 收集，
+        // 由 MainActivity 分派，不进这里）
+        String lower = url == null ? "" : url.toLowerCase();
+        if(lower.contains("instagram.com/") || lower.contains("instagr.am/")){
+            return resolveInsProfile(ctx, url);
+        }
+        if(lower.contains("x.com/") || lower.contains("twitter.com/")){
+            java.util.regex.Matcher m = Pattern.compile(
+                    "(?:x|twitter)\\.com/([A-Za-z0-9_]+)").matcher(lower);
+            if(m.find()) return resolveXProfile(ctx, m.group(1));
+        }
+        lastErr = "这个主页链接暂不支持本地解析";
+        return null;
     }
 }
