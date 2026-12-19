@@ -118,4 +118,44 @@ public final class LiveExporter {
     }
 
     private LiveExporter(){}
+
+    /** 实况动轨 + 背景音乐 → MP4（视频 copy，BGM 转 AAC，按视频时长截断） */
+    public static boolean muxBgm(byte[] mp4Bytes, byte[] bgmBytes, File out, File cacheDir){
+        File tmpV = null, tmpA = null;
+        try{
+            if(mp4Bytes == null || mp4Bytes.length < 1000) return false;
+            if(bgmBytes == null || bgmBytes.length < 1000) return false;
+            File parent = out.getParentFile();
+            if(parent != null && !parent.exists()) parent.mkdirs();
+            long ts = System.currentTimeMillis();
+            tmpV = new File(cacheDir, "live_v_" + ts + ".mp4");
+            tmpA = new File(cacheDir, "live_a_" + ts + ".m4a");
+            FileOutputStream fo = new FileOutputStream(tmpV);
+            try{ fo.write(mp4Bytes); fo.flush(); } finally { fo.close(); }
+            fo = new FileOutputStream(tmpA);
+            try{ fo.write(bgmBytes); fo.flush(); } finally { fo.close(); }
+            if(out.exists()) out.delete();
+            String cmd = "-y -i \"" + tmpV.getAbsolutePath() + "\" -i \""
+                    + tmpA.getAbsolutePath()
+                    + "\" -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -shortest \""
+                    + out.getAbsolutePath() + "\"";
+            final CountDownLatch latch = new CountDownLatch(1);
+            final boolean[] ok = {false};
+            FFmpegKit.executeAsync(cmd, new FFmpegSessionCompleteCallback(){
+                @Override public void apply(FFmpegSession session){
+                    ok[0] = ReturnCode.isSuccess(session.getReturnCode());
+                    latch.countDown();
+                }
+            });
+            latch.await(120, TimeUnit.SECONDS);
+            Log.i(TAG, "LIVE_MUX_BGM ok=" + ok[0] + " size=" + (out.exists() ? out.length() : 0));
+            return ok[0] && out.exists() && out.length() > 1000;
+        }catch(Throwable t){
+            Log.i(TAG, "LIVE_MUX_BGM_ERR " + t);
+            return false;
+        }finally{
+            try{ if(tmpV != null) tmpV.delete(); }catch(Throwable t){}
+            try{ if(tmpA != null) tmpA.delete(); }catch(Throwable t){}
+        }
+    }
 }
