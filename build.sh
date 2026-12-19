@@ -43,7 +43,8 @@ DEX_RUNNER=""
 probe_dex_jar(){
   local j="$1"
   [ -f "$j" ] || return 1
-  if unzip -l "$j" 2>/dev/null | grep -q 'com/android/tools/r8/D8.class'; then
+  # 不用 grep -q：它提前退出会让 unzip 吃 SIGPIPE，pipefail 下误判 jar 无效
+  if unzip -l "$j" 2>/dev/null | grep 'com/android/tools/r8/D8.class' >/dev/null; then
     DEX_RUNNER="$j"; return 0
   fi
   return 1
@@ -91,37 +92,71 @@ fi
   exit 3
 }
 
-# ---------- 0.2 注入内置服务器凭据（secret_src/ 不进开源仓库）----------
-# 默认构建（加密版）：真版覆盖空壳类（SrvSecret/SrvCert/SrvClient），编译带
-#                     内置服务器 + TLS pin + HMAC 鉴权（含真实凭据混淆值）
-# PLAIN=1 构建（未加密原包）：真版「结构 + 空值」覆盖（.empty 版），
-#                     代码完整可逆向（含加密实现逻辑），但不含真实凭据值，
-#                     供本地存档防源码丢失
+# ---------- 0.2 注入第三方平台密钥（secret_src/ 不进开源仓库）----------
 SECRET_DIR="./secret_src"
 if [ "${PLAIN:-0}" = "1" ]; then
-  if [ -f "$SECRET_DIR/SrvSecret.java.empty" ] && [ -f "$SECRET_DIR/SrvCert.java.empty" ] && [ -f "$SECRET_DIR/SrvClient.java" ]; then
-    cp "$SECRET_DIR/SrvSecret.java.empty" java/com/re/douyinparse/SrvSecret.java
-    cp "$SECRET_DIR/SrvCert.java.empty"  java/com/re/douyinparse/SrvCert.java
-    cp "$SECRET_DIR/SrvClient.java"       java/com/re/douyinparse/SrvClient.java
-    echo "inject_srv: PLAIN build（原包：真源码结构 + 空凭据值，可逆向）"
-  else
-    echo "inject_srv: PLAIN build but secret_src incomplete, using stubs"
+  # 视频号密钥：PLAIN 构建用 .empty（结构 + 空值），可逆向、不含真实 key
+  if [ -f "$SECRET_DIR/WxsphSecret.java.empty" ]; then
+    cp "$SECRET_DIR/WxsphSecret.java.empty" java/com/re/douyinparse/WxsphSecret.java
+    echo "inject_wxsph: PLAIN build（空 key）"
+  fi
+  # 汽水音乐密钥：PLAIN 构建用 .empty
+  if [ -f "$SECRET_DIR/QishuiSecret.java.empty" ]; then
+    cp "$SECRET_DIR/QishuiSecret.java.empty" java/com/re/douyinparse/QishuiSecret.java
+    echo "inject_qishui: PLAIN build（空 key）"
+  fi
+  # 豆包密钥：PLAIN 构建用 .empty
+  if [ -f "$SECRET_DIR/DoubaoSecret.java.empty" ]; then
+    cp "$SECRET_DIR/DoubaoSecret.java.empty" java/com/re/douyinparse/DoubaoSecret.java
+    echo "inject_doubao: PLAIN build（空 key）"
+  fi
+  # 残像音乐平台密钥（QQ音乐/酷狗/网易云共用）：PLAIN 构建用 .empty
+  if [ -f "$SECRET_DIR/CxzMusicSecret.java.empty" ]; then
+    cp "$SECRET_DIR/CxzMusicSecret.java.empty" java/com/re/douyinparse/CxzMusicSecret.java
+    echo "inject_cxzmusic: PLAIN build（空 key）"
+  fi
+  # 臻想主页 API 密钥（抖音/快手主页）：PLAIN 构建用 .empty
+  if [ -f "$SECRET_DIR/ZhcnSecret.java.empty" ]; then
+    cp "$SECRET_DIR/ZhcnSecret.java.empty" java/com/re/douyinparse/ZhcnSecret.java
+    echo "inject_zhcn: PLAIN build（空 key）"
   fi
 else
-  if [ -d "$SECRET_DIR" ] && [ -f "$SECRET_DIR/SrvSecret.java" ] && [ -f "$SECRET_DIR/SrvCert.java" ] && [ -f "$SECRET_DIR/SrvClient.java" ]; then
-    cp "$SECRET_DIR/SrvSecret.java" java/com/re/douyinparse/SrvSecret.java
-    cp "$SECRET_DIR/SrvCert.java"  java/com/re/douyinparse/SrvCert.java
-    cp "$SECRET_DIR/SrvClient.java" java/com/re/douyinparse/SrvClient.java
-    echo "inject_srv: built-in server ON (secret_src found)"
+  # 视频号密钥：默认构建用真版（混淆值）
+  if [ -f "$SECRET_DIR/WxsphSecret.java" ]; then
+    cp "$SECRET_DIR/WxsphSecret.java" java/com/re/douyinparse/WxsphSecret.java
+    echo "inject_wxsph: built-in key ON (secret_src found)"
   else
-    echo "inject_srv: no secret_src, built-in server disabled (占位版编译)"
+    echo "inject_wxsph: no secret_src, 视频号走无 key 回退（占位版编译）"
+  fi
+  # 汽水音乐密钥：默认构建用真版（混淆值）
+  if [ -f "$SECRET_DIR/QishuiSecret.java" ]; then
+    cp "$SECRET_DIR/QishuiSecret.java" java/com/re/douyinparse/QishuiSecret.java
+    echo "inject_qishui: built-in key ON (secret_src found)"
+  else
+    echo "inject_qishui: no secret_src, 汽水音乐走无 key 回退（占位版编译）"
+  fi
+  # 豆包密钥：默认构建用真版（混淆值）
+  if [ -f "$SECRET_DIR/DoubaoSecret.java" ]; then
+    cp "$SECRET_DIR/DoubaoSecret.java" java/com/re/douyinparse/DoubaoSecret.java
+    echo "inject_doubao: built-in key ON (secret_src found)"
+  else
+    echo "inject_doubao: no secret_src, 豆包走无 key 回退（占位版编译）"
+  fi
+  # 残像音乐平台密钥：默认构建用真版（混淆值）
+  if [ -f "$SECRET_DIR/CxzMusicSecret.java" ]; then
+    cp "$SECRET_DIR/CxzMusicSecret.java" java/com/re/douyinparse/CxzMusicSecret.java
+    echo "inject_cxzmusic: built-in key ON (secret_src found)"
+  else
+    echo "inject_cxzmusic: no secret_src, QQ/酷狗/网易云走无 key 回退（占位版编译）"
+  fi
+  # 臻想主页 API 密钥：默认构建用真版（混淆值）
+  if [ -f "$SECRET_DIR/ZhcnSecret.java" ]; then
+    cp "$SECRET_DIR/ZhcnSecret.java" java/com/re/douyinparse/ZhcnSecret.java
+    echo "inject_zhcn: built-in key ON (secret_src found)"
+  else
+    echo "inject_zhcn: no secret_src, 抖音/快手主页走无 key 回退（占位版编译）"
   fi
 fi
-
-# 注意：不再调用 tools/inject_srv.py 往 SrvConfig 写明文地址。
-# 明文地址会让 `strings classes.dex` 直接暴露服务器 IP，
-# 内置地址统一由 SrvSecret.serverAddr() 提供（字节异或混淆）。
-# SrvConfig 保留占位符仅为兼容旧引用，DEFAULT_SERVER 恒为 <INJECT_SERVER>。
 
 # ---------- 1. 解包 AAR ----------
 rm -rf "$BUILD/aars" "$BUILD/res-overlays" "$BUILD/gen" "$BUILD/obj" "$BUILD/dex" \
@@ -199,7 +234,9 @@ SRC=$(find java -name '*.java' | tr '\n' ' ')
 echo "       R files: $GEN_R"
 echo "       src: $(echo "$SRC" | wc -w) files"
 javac -J-Xmx3G -encoding UTF-8 -source 8 -target 8 -bootclasspath "$ANDROID_JAR" $CP_ARGS -d "$BUILD/obj" \
-  $GEN_R $SRC 2>&1 | grep -v 'warning:' | grep -v 'Note:' || { echo '[ERR] javac 异常退出'; exit 11; }
+  $GEN_R $SRC 2>&1 | grep -v 'warning:' | grep -v 'Note:'
+# 只看 javac 本身的退出码：grep 无输出时返回 1，不能误判编译失败
+[ "${PIPESTATUS[0]}" -eq 0 ] || { echo '[ERR] javac 异常退出'; exit 11; }
 
 ls "$BUILD"/obj/com/re/douyinparse/*.class >/dev/null 2>&1 || { echo '[ERR] javac 失败'; exit 11; }
 
@@ -372,33 +409,4 @@ fi
 rm -f "$BUILD/app-res.apk" "$BUILD/app-unsigned.apk" "$BUILD/app-repacked.apk" \
       "$BUILD/app-aligned.apk" "$BUILD/lib.zip"
 
-# 恢复 SrvConfig.java 为空值（不再写明文地址，也不写占位符）
-python3 - "$BUILD" <<'PY'
-import os, sys
-src = os.path.join("java", "com", "re", "douyinparse", "SrvConfig.java")
-with open(src, encoding="utf-8") as f:
-    code = f.read()
-i = code.find('public static final String DEFAULT_SERVER =')
-if i >= 0:
-    j = code.find(';', i)
-    code = code[:i] + 'public static final String DEFAULT_SERVER = ""' + code[j:]
-    with open(src, "w", encoding="utf-8") as f:
-        f.write(code)
-print("       SrvConfig.java restored to empty")
-PY
-
-# 恢复 SrvSecret/SrvCert/SrvClient 为空壳占位版（真版/.empty 版只存在于 secret_src/，防误提交）
-# 两种构建模式都恢复：java/ 目录始终只有空壳，真值永不落地
-python3 - "$BUILD" <<'PY'
-import os
-for name in ("SrvSecret", "SrvCert", "SrvClient"):
-    dst = os.path.join("java", "com", "re", "douyinparse", name + ".java")
-    stub = os.path.join("secret_src", name + ".java.stub")
-    if os.path.isfile(stub):
-        with open(stub, encoding="utf-8") as f:
-            data = f.read()
-        with open(dst, "w", encoding="utf-8") as f:
-            f.write(data)
-        print("       %s.java restored to stub" % name)
-PY
 exit 0
