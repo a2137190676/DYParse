@@ -16,7 +16,6 @@ import java.util.regex.Pattern;
  * 两条链路：
  *  A) 本地直连（优先）：带 CookieStore 里的 instagram.txt 直连 i.instagram.com，
  *     走用户自己的网络 / TUN（App 不套代理）。视频流走 CDN 直链。
- *  B) 服务器中转（兜底）：本地失败或没有 cookie 时，退回 /api/ins/dl。
  *
  * 匿名（无 cookie）只能拿到封面 JPEG，视频流一律 403 login_required。
  */
@@ -47,8 +46,11 @@ public class InsParser {
         public String musicAuthor = "";
         /** 作品原声：original_sound_info 的 progressive_download_url */
         public String originalUrl = "";
+        public String audioUrl = "";
         public String originalTitle = "";
         public String err = "";
+        /** 画质档位 [label,url,w,h]，供用户自选（同抖音） */
+        public final java.util.List<String[]> gears = new java.util.ArrayList<String[]>();
         public boolean ok(){ return mediaUrl.length() > 0; }
     }
 
@@ -82,10 +84,7 @@ public class InsParser {
         return n;
     }
 
-    /**
-     * 主入口：先本地（有 cookie 才试），失败再服务器。
-     * @param useSrvFallback 是否允许服务器兜底（内置代理开关状态由调用方决定）
-     */
+    /** 主入口：纯本地直连（带 Cookie，走用户自己的网络）。 */
     public static InsMedia resolve(Context ctx, String url, boolean useSrvFallback){
         InsMedia v = new InsMedia();
         String code = extractCode(url);
@@ -115,17 +114,207 @@ public class InsParser {
             v.err = "未填 Instagram Cookie（设置 → Cookie → Instagram）";
         }
 
-        // B) 服务器兜底
-        if(!useSrvFallback) return v;
-        InsMedia srv = resolveServer(ctx, v.code, v.kind);
-        if(srv.ok()) return srv;
-        if(v.err.length() == 0) v.err = srv.err;
+        // B) GraphQL（带 Cookie）：能拿视频直链 + BGM
+        try{
+            InsMedia gql = resolveGraphql(ctx, v.code, v.kind);
+            if(gql != null && gql.ok()) return gql;
+        }catch(Throwable t){
+            Log.i(TAG, "INS_GQL_ERR " + t);
+        }
+
+        // C) 网页兜底：embed 页 + 作品页（带 Cookie 若有），抠页面 JSON 里的直链
+        try{
+            InsMedia web = resolveWeb(ctx, v.code, v.kind);
+            if(web != null && web.ok()) return web;
+            if(web != null && web.err.length() > 0 && !CookieStore.insReady(ctx)){
+                v.err = web.err;
+            }
+        }catch(Throwable t){
+            Log.i(TAG, "INS_WEB_ERR " + t);
+        }
         return v;
     }
 
-    /** 旧签名兼容：默认允许服务器兜底 */
+
+    /** GraphQL 兜底：PolarisPostActionLoadPostQueryQuery */
+    static InsMedia resolveGraphql(Context ctx, String code, String kind){
+        InsMedia v = new InsMedia();
+        v.code = code; v.kind = kind; v.local = true;
+        String ck = "";
+        try{ ck = CookieStore.header(ctx, CookieStore.PLATFORM_INS); }catch(Throwable t){}
+        String[] docs = {"8845758582119845", "24368985919464652"};
+        for(String doc : docs){
+            try{
+                String form = "doc_id=" + doc + "&variables="
+                    + java.net.URLEncoder.encode("{\"shortcode\":\"" + code + "\"}", "UTF-8");
+                HttpURLConnection c = (HttpURLConnection)
+                    new URL("https://www.instagram.com/api/graphql").openConnection();
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(15000);
+                c.setRequestMethod("POST");
+                c.setDoOutput(true);
+                c.setRequestProperty("User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    + "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+                c.setRequestProperty("X-IG-App-ID", IG_APP_ID);
+                c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+                c.setRequestProperty("Referer", "https://www.instagram.com/" + kind + "/" + code + "/");
+                if(ck.length() > 0) c.setRequestProperty("Cookie", ck);
+                java.io.OutputStream os = c.getOutputStream();
+                os.write(form.getBytes("UTF-8")); os.close();
+                int http = c.getResponseCode();
+                String body = readAll(http >= 400 ? c.getErrorStream() : c.getInputStream());
+                c.disconnect();
+                Log.i(TAG, "INS_GQL doc=" + doc + " http=" + http
+                        + " len=" + (body == null ? 0 : body.length()));
+                if(http != 200 || body == null) continue;
+                String t = body.replace("\\/", "/");
+                Matcher mv = Pattern.compile("\"video_url\":\"([^\"]+)\"").matcher(t);
+                if(mv.find() && mv.group(1).startsWith("http")){
+                    v.mediaUrl = mv.group(1);
+                    v.isVideo = true;
+                }
+                Matcher mi = Pattern.compile("\"display_url\":\"([^\"]+)\"").matcher(t);
+                java.util.List<String> imgs = new java.util.ArrayList<String>();
+                while(mi.find()){
+                    String iu = hqImg(mi.group(1));
+                    if(iu.startsWith("http") && !imgs.contains(iu)) imgs.add(iu);
+                    if(imgs.size() >= 20) break;
+                }
+                if(!imgs.isEmpty()){
+                    v.coverUrl = imgs.get(0);
+                    if(v.mediaUrl.length() == 0){
+                        v.mediaUrl = imgs.get(0);
+                        if(imgs.size() > 1){
+                            StringBuilder sb = new StringBuilder();
+                            for(String iu : imgs){
+                                if(sb.length() > 0) sb.append('|');
+                                sb.append(iu);
+                            }
+                            v.images = sb.toString();
+                        }
+                    }
+                }
+                Matcher mm = Pattern.compile(
+                    "\"progressive_download_url\":\"([^\"]+)\"").matcher(t);
+                if(mm.find() && mm.group(1).startsWith("http")) v.musicUrl = mm.group(1);
+                Matcher ma = Pattern.compile("\"username\":\"([^\"]+)\"").matcher(t);
+                if(ma.find()) v.author = ma.group(1);
+                if(v.ok()){
+                    Log.i(TAG, "INS_GQL_OK video=" + v.isVideo + " bgm=" + (v.musicUrl.length() > 0));
+                    return v;
+                }
+            }catch(Throwable t){
+                Log.i(TAG, "INS_GQL_TRY_ERR " + t);
+            }
+        }
+        return v;
+    }
+
+    /** IG 图片去缩略参数，拿原图 */
+    public static String hqImg(String u){
+        if(u == null) return "";
+        return u.replaceAll("([?&])stp=[^&]*&?", "$1").replaceAll("[?&]$", "");
+    }
+
+    /** 网页兜底解析：embed/captioned 与作品页，提取 video_url / display_url / 轮播图 */
+    static InsMedia resolveWeb(Context ctx, String code, String kind){
+        InsMedia v = new InsMedia();
+        v.code = code;
+        v.kind = kind;
+        v.local = true;
+        String ck = "";
+        try{ ck = CookieStore.header(ctx, CookieStore.PLATFORM_INS); }catch(Throwable t){}
+        String[] urls = {
+            "https://www.instagram.com/" + kind + "/" + code + "/embed/captioned/",
+            "https://www.instagram.com/" + kind + "/" + code + "/",
+            "https://www.instagram.com/p/" + code + "/embed/captioned/"
+        };
+        for(String u : urls){
+            try{
+                HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection();
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(15000);
+                c.setInstanceFollowRedirects(true);
+                c.setRequestProperty("User-Agent",
+                    "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 "
+                    + "(KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1");
+                c.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
+                if(ck.length() > 0) c.setRequestProperty("Cookie", ck);
+                int http = c.getResponseCode();
+                String html = http == 200 ? readAll(c.getInputStream()) : null;
+                c.disconnect();
+                Log.i(TAG, "INS_WEB http=" + http + " len=" + (html == null ? 0 : html.length())
+                        + " url=" + u);
+                if(html == null || html.length() < 1024) continue;
+                // embed 页 JSON 双重转义：\\/ 与 \" 都要还原
+                String t = html.replace("\\\\/", "/").replace("\\/", "/")
+                        .replace("\\\"", "\"")
+                        .replace("\\u0026", "&").replace("&amp;", "&");
+                // 视频直链
+                Matcher mv = Pattern.compile("\"video_url\":\"([^\"]+)\"").matcher(t);
+                if(mv.find() && mv.group(1).startsWith("http")){
+                    v.mediaUrl = mv.group(1);
+                    v.isVideo = true;
+                }
+                // 图片（轮播多图 display_url 去重）
+                java.util.List<String> imgs = new java.util.ArrayList<String>();
+                Matcher mi = Pattern.compile("\"display_url\":\"([^\"]+)\"").matcher(t);
+                while(mi.find()){
+                    String iu = hqImg(mi.group(1));
+                    if(iu.startsWith("http") && !imgs.contains(iu)) imgs.add(iu);
+                    if(imgs.size() >= 20) break;
+                }
+                if(imgs.isEmpty()){
+                    Matcher mj = Pattern.compile(
+                        "https://scontent[^\" ]+\\.jpg[^\" ]*").matcher(t);
+                    while(mj.find()){
+                        String iu = mj.group(0);
+                        if(!imgs.contains(iu)) imgs.add(iu);
+                        if(imgs.size() >= 20) break;
+                    }
+                }
+                if(!imgs.isEmpty()){
+                    v.coverUrl = imgs.get(0);
+                    if(v.mediaUrl.length() == 0){
+                        v.mediaUrl = imgs.get(0);
+                        v.isVideo = false;
+                        if(imgs.size() > 1){
+                            StringBuilder sb = new StringBuilder();
+                            for(String iu : imgs){
+                                if(sb.length() > 0) sb.append('|');
+                                sb.append(iu);
+                            }
+                            v.images = sb.toString();
+                        }
+                    }
+                }
+                Matcher mm2 = Pattern.compile(
+                    "\"progressive_download_url\":\"([^\"]+)\"").matcher(t);
+                if(mm2.find() && mm2.group(1).startsWith("http")) v.musicUrl = mm2.group(1);
+                if(v.ok()){
+                    v.err = "";
+                    Log.i(TAG, "INS_WEB_OK video=" + v.isVideo + " imgs=" + imgs.size());
+                    return v;
+                }
+                if(t.contains("copyright_blocked") && t.contains("true")){
+                    v.err = "该作品有版权限制，IG 不给直链（登录后重试）";
+                }
+            }catch(Throwable t){
+                Log.i(TAG, "INS_WEB_TRY_ERR " + t);
+            }
+        }
+        if(v.err.length() == 0){
+            v.err = CookieStore.insReady(ctx)
+                ? "IG 解析失败：登录态可能已失效，请在设置里重新登录 Instagram"
+                : "IG 需要登录：设置 → Cookie → Instagram 登录后再解析";
+        }
+        return v;
+    }
+
+    /** 旧签名兼容 */
     public static InsMedia resolve(Context ctx, String url){
-        return resolve(ctx, url, true);
+        return resolve(ctx, url, false);
     }
 
     // ================= 本地直连（带 cookie） =================
@@ -200,7 +389,7 @@ public class InsParser {
                 lastErr = parsed != null && parsed.err.length() > 0 ? parsed.err : "响应里没有媒体地址";
                 continue;
             }
-            if(http == 404){ lastErr = "作品不存在或已删除"; continue; }
+            if(http == 404){ lastErr = "IG 接口 404（登录态失效或作品不可见，请重新登录 Instagram）"; continue; }
             if(http == 401){ lastErr = "Instagram 登录态失效（重新登录）"; continue; }
             if(http == 400){ lastErr = "IG 接口返回 400（端点 " + ui + "）"; continue; }
             if(http == 403){ lastErr = "IG 拒绝访问（403，可能风控或登录态失效）"; continue; }
@@ -340,6 +529,9 @@ public class InsParser {
                     return v;
                 }
             }
+            // 画质档位：video_versions / candidates 全部保留，用户自选
+            extractGears(json, i, "video_versions", v.gears);
+            if(v.gears.isEmpty()) extractGears(json, i, "candidates", v.gears);
             String video = pick(json, i, "video_versions", "url");
             if(video.length() == 0) video = unesc(pickStr(json, i, "video_url"));
             String img = pick(json, i, "candidates", "url");
@@ -446,39 +638,45 @@ public class InsParser {
         }catch(Throwable t){ return ""; }
     }
 
-    // ================= 服务器中转（兜底） =================
+    // ================= 渲染 =================
 
-    static InsMedia resolveServer(Context ctx, String code, String kind){
-        InsMedia v = new InsMedia();
-        v.code = code;
-        v.kind = kind;
-        String srv = MainActivity.effSrvS(ctx);
-        if(srv.length() == 0){
-            v.err = "无服务器可用";
-            return v;
-        }
-        String ts = String.valueOf(System.currentTimeMillis() / 1000);
-        String tk = "";
+
+    /** 从 JSON 数组字段提取档位 [label,url,w,h] */
+    static void extractGears(String json, int from, String field,
+                             java.util.List<String[]> out){
         try{
-            String key = MainActivity.srvHmacKeyS(ctx);
-            if(key.length() > 0){
-                javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
-                mac.init(new javax.crypto.spec.SecretKeySpec(key.getBytes("UTF-8"), "HmacSHA256"));
-                byte[] raw = mac.doFinal(("/api/ins/dl\n" + ts + "\n" + code).getBytes("UTF-8"));
-                StringBuilder sb = new StringBuilder();
-                for(byte b : raw) sb.append(String.format("%02x", b));
-                tk = sb.toString();
+            int p = json.indexOf("\"" + field + "\"", from);
+            if(p < 0) return;
+            int end = Math.min(json.length(), p + 20000);
+            String seg = json.substring(p, end);
+            Matcher m = Pattern.compile(
+                "\"width\":(\\d+),\"height\":(\\d+),\"url\":\"([^\"]+)\"").matcher(seg);
+            java.util.HashSet<String> seen = new java.util.HashSet<String>();
+            while(m.find()){
+                String u = unesc(m.group(3));
+                if(!u.startsWith("http") || !seen.add(u)) continue;
+                int w = Integer.parseInt(m.group(1));
+                int h = Integer.parseInt(m.group(2));
+                out.add(new String[]{Math.min(w, h) + "P", u,
+                        String.valueOf(w), String.valueOf(h)});
+                if(out.size() >= 12) break;
+            }
+            // url 在 width 前的形态
+            if(out.isEmpty()){
+                Matcher m2 = Pattern.compile(
+                    "\"url\":\"([^\"]+)\",\"width\":(\\d+),\"height\":(\\d+)").matcher(seg);
+                while(m2.find()){
+                    String u = unesc(m2.group(1));
+                    if(!u.startsWith("http") || !seen.add(u)) continue;
+                    int w = Integer.parseInt(m2.group(2));
+                    int h = Integer.parseInt(m2.group(3));
+                    out.add(new String[]{Math.min(w, h) + "P", u,
+                            String.valueOf(w), String.valueOf(h)});
+                    if(out.size() >= 12) break;
+                }
             }
         }catch(Throwable t){}
-        String base = srv + "/api/ins/dl?code=" + code + "&kind=p&size=";
-        String sig = "&ts=" + ts + "&tk=" + tk + "&id=" + code;
-        v.mediaUrl = base + "l" + sig;
-        v.coverUrl = base + "m" + sig;
-        Log.i(TAG, "INS_SRV url=" + head(v.mediaUrl, 70));
-        return v;
     }
-
-    // ================= 渲染 =================
 
     public static String toResultJson(InsMedia v){
         StringBuilder b = new StringBuilder(512);
@@ -502,6 +700,7 @@ public class InsParser {
             String im = v.images != null && v.images.length() > 0 ? v.images : v.mediaUrl;
             b.append("\"i_imgs\":\"").append(esc(im)).append("\",");
         }
+        if(v.audioUrl != null && v.audioUrl.length() > 0) kv(b, "i_audio", v.audioUrl);
         // 配乐 + 原声：视频/图文都能灌（music_asset_info 背景音乐 / original_sound_info 原声）
         if(v.musicUrl != null && v.musicUrl.length() > 0){
             b.append("\"i_bgm\":\"").append(esc(v.musicUrl)).append("\",");
@@ -514,6 +713,19 @@ public class InsParser {
             if(v.originalTitle != null && v.originalTitle.length() > 0){
                 b.append("\"i_origTitle\":\"").append(esc(v.originalTitle)).append("\",");
             }
+        }
+        if(v.gears.size() > 1){
+            StringBuilder g = new StringBuilder("[");
+            for(int i = 0; i < v.gears.size(); i++){
+                String[] gg = v.gears.get(i);
+                if(i > 0) g.append(",");
+                g.append("{\"g\":\"").append(esc(gg[0])).append("\",");
+                g.append("\"q\":0,\"br\":0,\"hdr\":0,\"hevc\":0,");
+                g.append("\"w\":").append(gg[2]).append(",\"h\":").append(gg[3])
+                 .append(",\"fps\":0,\"u\":\"").append(esc(gg[1])).append("\"}");
+            }
+            g.append("]");
+            kv(b, "i_gears", g.toString());
         }
         kv(b, "i_platform", "instagram");
         b.append("\"i_ok\":1}");
