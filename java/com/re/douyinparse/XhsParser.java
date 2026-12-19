@@ -915,6 +915,19 @@ public class XhsParser {
             }
             kv(b, "i_imgs", im.toString());
         }
+        if(n.gears.size() > 1){
+            StringBuilder g = new StringBuilder("[");
+            for(int i = 0; i < n.gears.size(); i++){
+                String[] gg = n.gears.get(i);
+                if(i > 0) g.append(",");
+                g.append("{\"g\":\"").append(esc(gg[0])).append("\",");
+                g.append("\"q\":0,\"br\":").append(gg.length > 3 ? gg[3] : "0")
+                 .append(",\"hdr\":0,\"hevc\":0,\"w\":0,\"h\":0,\"fps\":0,");
+                g.append("\"u\":\"").append(esc(gg[1])).append("\"}");
+            }
+            g.append("]");
+            kv(b, "i_gears", g.toString());
+        }
         if(n.musicUrl != null && n.musicUrl.length() > 0){
             kv(b, "i_bgm", n.musicUrl);
             if(n.musicTitle != null && n.musicTitle.length() > 0) kv(b, "i_bgmTitle", n.musicTitle);
