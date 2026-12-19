@@ -58,7 +58,7 @@ public class YtInvidious {
     static boolean SKIP_INVIDIOUS = false;
 
     /** 运行时探到的可用实例（成功过一次就提前，避免每次都从头试） */
-    static String lastGood = "";
+    static volatile String lastGood = "";
     /**
      * 无头 WebView 跑 player.js，解出 n-sig 改写后的完整 URL。
      *
@@ -83,7 +83,29 @@ public class YtInvidious {
                     android.webkit.WebSettings ws = wv.getSettings();
                     ws.setJavaScriptEnabled(true);
                     ws.setDomStorageEnabled(true);
-                    // 1x1 不可见，避免闪一下
+                    // 必须 attach 到前台窗口：hidden WebView 加载 watch 页会被风控，
+                    // player.js 不加载 → 求解永远失败（与 DyReplyWebView 同坑）
+                    try{
+                        android.app.Activity act = findTopActivity();
+                        if(act != null && !act.isFinishing()){
+                            android.view.WindowManager wm = act.getWindowManager();
+                            android.view.WindowManager.LayoutParams lp =
+                                new android.view.WindowManager.LayoutParams();
+                            lp.type = android.view.WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG;
+                            lp.width = 1; lp.height = 1; lp.x = -2; lp.y = -2;
+                            lp.flags = android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                | android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                                | android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
+                            lp.format = android.graphics.PixelFormat.TRANSPARENT;
+                            try{
+                                wm.addView(wv, lp);
+                                DypLog.i("YT_JS_ATTACH ok");
+                            }catch(Throwable t){
+                                DypLog.i("YT_JS_ATTACH_ERR " + t);
+                            }
+                        }
+                    }catch(Throwable t){}
                     wv.setLayoutParams(new android.view.ViewGroup.LayoutParams(1, 1));
                     wv.setVisibility(android.view.View.GONE);
 
@@ -145,6 +167,28 @@ public class YtInvidious {
         return out[0] == null ? "" : out[0];
     }
 
+    /** 从应用栈找当前前台 Activity（不新增依赖） */
+    static android.app.Activity findTopActivity(){
+        try{
+            Class<?> clz = Class.forName("android.app.ActivityThread");
+            Object at = clz.getMethod("currentActivityThread").invoke(null);
+            Object activities = clz.getMethod("getActivities").invoke(at);
+            if(activities instanceof java.util.Map){
+                java.util.Map<?, ?> map = (java.util.Map<?, ?>) activities;
+                android.app.Activity best = null;
+                for(Object v : map.values()){
+                    Object r = v.getClass().getField("activity").get(v);
+                    if(!(r instanceof android.app.Activity)) continue;
+                    android.app.Activity a = (android.app.Activity) r;
+                    if(a.isFinishing() || a.isDestroyed()) continue;
+                    best = a;
+                }
+                return best;
+            }
+        }catch(Throwable t){}
+        return null;
+    }
+
     /**
      * 从任意 YouTube 链接抠视频 ID
      */
@@ -203,9 +247,13 @@ public class YtInvidious {
         if (lastGood.length() > 0) order.add(lastGood);
         for (String s : INSTANCES) if (!order.contains(s)) order.add(s);
 
+        // 给公共实例一个重试时间窗口，不让故障实例逐个拖住用户。
+        long until = android.os.SystemClock.elapsedRealtime() + 5500L;
         for (String base : order) {
+            int remaining = (int)(until - android.os.SystemClock.elapsedRealtime());
+            if(remaining < 500 || Thread.currentThread().isInterrupted()) break;
             try {
-                Result one = fetchOne(ctx, base, id);
+                Result one = fetchOne(ctx, base, id, Math.min(2000, remaining/2));
                 if (one != null && one.ok()) {
                     lastGood = base;
                     Log.i(TAG, "YT_INV_OK host=" + hostOf(base) + " q=" + one.qualityHeight
@@ -218,7 +266,7 @@ public class YtInvidious {
                 Log.i(TAG, "YT_INV_ERR " + hostOf(base) + " " + t);
             }
         }
-        r.err = "所有 Invidious 实例都不可用";
+        r.err = "公共实例未返回可用视频";
         return r;
     }
 
@@ -234,9 +282,9 @@ public class YtInvidious {
      * 打单个实例。
      * 优先 /api/v1/videos/{id}（JSON），失败再试 /latest_version?id=&itag=（重定向到直链）。
      */
-    static Result fetchOne(Context ctx, String base, String id) {
+    static Result fetchOne(Context ctx, String base, String id, int timeout) {
         String api = base + "/api/v1/videos/" + id;
-        byte[] body = httpGet(ctx, api, 12000, 15000);
+        byte[] body = httpGet(ctx, api, timeout, timeout);
         if (body == null || body.length < 200) return null;
         String js = new String(body, java.nio.charset.Charset.forName("UTF-8"));
         Log.i(TAG, "YT_INV_BODY host=" + hostOf(base) + " len=" + js.length());
