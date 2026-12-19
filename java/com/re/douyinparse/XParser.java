@@ -52,13 +52,7 @@ public class XParser {
         public String cardUrl = "";
         /** 卡片标题（imgur 等站点的预览标题） */
         public String cardTitle = "";
-        /** 服务器中转签名（/api/x/dl 的 query 鉴权） */
-        public String serverDlTk = "";
-        public String serverDlTs = "";
-        /** 机场流量是否可用（false 时 App 要提示用户自己挂代理） */
-        public boolean serverUsable = true;
-        public String serverReason = "";
-        /** 解析时的 Context（拿服务器地址用） */
+        /** 解析时的 Context */
         public java.lang.ref.WeakReference<Context> ctxRef = null;
 
         /** 视频直链（多视频时取第 1 条，其余在 videos 里） */
@@ -71,6 +65,8 @@ public class XParser {
         public final List<String> videoPoster = new ArrayList<String>();
         /** 图片直链 */
         public final List<String> images = new ArrayList<String>();
+        /** 画质档位 [label,url,w,h] */
+        public final List<String[]> gears = new ArrayList<String[]>();
 
         public boolean hasVideo(){ return !videos.isEmpty(); }
         public boolean hasImages(){ return !images.isEmpty(); }
@@ -135,6 +131,19 @@ public class XParser {
                     kv(b, "i_mixSize", ss.toString());
                     kv(b, "i_mixPoster", ps.toString());
                 }
+            }
+            if(gears.size() > 1){
+                StringBuilder g = new StringBuilder("[");
+                for(int i = 0; i < gears.size(); i++){
+                    String[] gg = gears.get(i);
+                    if(i > 0) g.append(",");
+                    g.append("{\"g\":\"").append(esc(gg[0])).append("\",");
+                    g.append("\"q\":0,\"br\":0,\"hdr\":0,\"hevc\":0,");
+                    g.append("\"w\":").append(gg[2]).append(",\"h\":").append(gg[3])
+                     .append(",\"fps\":0,\"u\":\"").append(esc(gg[1])).append("\"}");
+                }
+                g.append("]");
+                kv(b, "i_gears", g.toString());
             }
             StringBuilder st = new StringBuilder();
             if(likes > 0) st.append("赞 ").append(likes);
@@ -205,12 +214,8 @@ public class XParser {
         return "";
     }
 
-    /** 主入口：解析一条 X 链接。失败返回带 err 的对象，不返回 null
-     *  优先级（v1.3.6）：
-     *    1) 内置代理开着 → 走自建服务器中转（服务器带机场代理，媒体可下）。
-     *    2) 内置代理关着 → 直连 fxtwitter / syndication（走用户自己的网络，
-     *       用户自己挂的代理 / TUN 自然生效，App 不干预）。
-     *    3) 直连失败 → 回退服务器中转 → 再回退本地直连。 */
+    /** 主入口：解析一条 X 链接。失败返回带 err 的对象，不返回 null。
+     *  纯本地直连：fxtwitter → syndication（走用户自己的网络/代理）。 */
     public static XVideo resolve(Context ctx, String url){
         XVideo v = new XVideo();
         v.pageUrl = url;
@@ -219,89 +224,13 @@ public class XParser {
         String id = extractId(url);
         if(id.length() == 0){ v.err = "链接里没找到 tweet id"; return v; }
         v.id = id;
-
-        // ---- 内置代理开着：优先服务器中转 ----
-        if(ProxyPolicy.builtinOn(ctx)){
-            String srv0 = MainActivity.effSrvS(ctx);
-            if(srv0.length() > 0){
-                try{
-                    String js0 = httpGetText(ctx,
-                            srv0 + "/api/x/parse?url=" + java.net.URLEncoder.encode(url, "UTF-8"),
-                            15000, true);
-                    if(js0 != null && js0.length() > 100 && js0.indexOf("\"ok\"") >= 0
-                            && parseServerJson(js0, v)){
-                        Log.i(TAG, "X_SRV ok id=" + id + " videos=" + v.videos.size()
-                                + " imgs=" + v.images.size());
-                        return v;
-                    }
-                }catch(Throwable t){
-                    Log.i(TAG, "X_SRV_ERR " + t);
-                }
-            }
-        }
-
-        // ---- 直连数据源（走用户自己的网络）：fxtwitter → syndication ----
         Log.i(TAG, "X_DIRECT try id=" + id);
         if(tryDirectSources(ctx, v, url, id)){
             Log.i(TAG, "X_DIRECT ok id=" + id + " videos=" + v.videos.size()
                     + " imgs=" + v.images.size());
             return v;
         }
-
-        // ---- 兜底：服务器中转（内置代理关着时直连失败也用服务器救一把）----
-        String srv = MainActivity.effSrvS(ctx);
-        if(srv.length() > 0){
-            try{
-                String js = httpGetText(ctx,
-                        srv + "/api/x/parse?url=" + java.net.URLEncoder.encode(url, "UTF-8"),
-                        15000, true);
-                if(js != null && js.length() > 100 && js.indexOf("\"ok\"") >= 0){
-                    if(parseServerJson(js, v)){
-                        Log.i(TAG, "X_SRV ok id=" + id + " videos=" + v.videos.size()
-                                + " imgs=" + v.images.size());
-                        return v;
-                    }
-                    Log.i(TAG, "X_SRV parse miss");
-                } else {
-                    Log.i(TAG, "X_SRV miss len=" + (js == null ? -1 : js.length()));
-                }
-            }catch(Throwable t){
-                Log.i(TAG, "X_SRV_ERR " + t);
-            }
-        }
-        if(!v.ok()) v.err = "所有数据源都没拿到媒体（作品可能已删除/受保护/仅登录可见）";
-        return v;
-    }
-
-    /** 强制走服务器解析（播放失败回退用）：返回服务器中转 URL 的结果 */
-    public static XVideo resolveServerOnly(Context ctx, String url){
-        XVideo v = new XVideo();
-        v.pageUrl = url;
-        v.ctxRef = new java.lang.ref.WeakReference<Context>(ctx);
-        if(url == null || url.length() == 0){ v.err = "空链接"; return v; }
-        String id = extractId(url);
-        if(id.length() == 0){ v.err = "链接里没找到 tweet id"; return v; }
-        v.id = id;
-        String srv = MainActivity.effSrvS(ctx);
-        if(srv.length() == 0){
-            v.err = "无服务器：X 播放失败回退需要服务器";
-            return v;
-        }
-        try{
-            String js = httpGetText(ctx,
-                    srv + "/api/x/parse?url=" + java.net.URLEncoder.encode(url, "UTF-8"),
-                    15000, true);
-            if(js != null && js.length() > 100 && js.indexOf("\"ok\"") >= 0){
-                if(parseServerJson(js, v)){
-                    Log.i(TAG, "X_SRV_FB ok id=" + id + " videos=" + v.videos.size());
-                    return v;
-                }
-            }
-            v.err = "服务器解析失败";
-        }catch(Throwable t){
-            Log.i(TAG, "X_SRV_FB_ERR " + t);
-            v.err = "服务器解析异常: " + t;
-        }
+        if(!v.ok()) v.err = "所有数据源都没拿到媒体（作品可能已删除/受保护/仅登录可见，或当前网络连不上 X）";
         return v;
     }
 
@@ -336,80 +265,6 @@ public class XParser {
             Log.i(TAG, "X_SYN_ERR " + t);
         }
         return false;
-    }
-
-    /**
-     * 服务器 /api/x/parse 的响应：
-     * { ok, id, type, author, text, cover,
-     *   videos:[{url,size,dur,poster}], images:[{url,size}],
-     *   dl_tk, dl_ts, sub_usable, sub_reason }
-     * 媒体 URL 替换成服务器中转地址（带 query 签名）。
-     */
-    static boolean parseServerJson(String js, XVideo v){
-        try{
-            Object root = Json.parse(js);
-            if(!(root instanceof java.util.Map)) return false;
-            java.util.Map r = (java.util.Map) root;
-            if(!Boolean.TRUE.equals(get(r, "ok")) && !"true".equals(s(get(r, "ok")))) return false;
-
-            v.text = s(get(r, "text"));
-            v.author = s(get(r, "author"));
-            v.likes = l(get(r, "likes"));
-            v.retweets = l(get(r, "retweets"));
-            v.coverUrl = s(get(r, "cover"));
-            v.serverDlTk = s(get(r, "dl_tk"));
-            v.serverDlTs = s(get(r, "dl_ts"));
-            v.serverUsable = !"false".equals(s(get(r, "sub_usable")));
-            v.serverReason = s(get(r, "sub_reason"));
-
-            String srv = MainActivity.effSrvS(v.ctxRef != null ? v.ctxRef.get() : null);
-            String dlBase = srv + "/api/x/dl";
-            boolean haveSig = v.serverDlTk.length() > 0 && v.serverDlTs.length() > 0;
-
-            Object vsObj = get(r, "videos");
-            if(vsObj instanceof List){
-                for(int vi = 0; vi < ((List) vsObj).size(); vi++){
-                    Object o = ((List) vsObj).get(vi);
-                    if(!(o instanceof java.util.Map)) continue;
-                    java.util.Map m = (java.util.Map) o;
-                    String u = s(get(m, "url"));
-                    if(u.length() == 0) continue;
-                    // 换成服务器中转地址（带 query 签名，播放器/下载器直接可用）
-                    if(srv.length() > 0 && haveSig){
-                        u = dlBase + "?type=video&id=" + v.id + "&i=" + vi
-                                + "&ts=" + v.serverDlTs + "&tk=" + v.serverDlTk;
-                    }
-                    v.videos.add(u);
-                    v.videoSize.add(s(get(m, "size")));
-                    v.videoDur.add(s(get(m, "dur")));
-                    v.videoPoster.add(s(get(m, "poster")));
-                }
-            }
-            Object psObj = get(r, "images");
-            if(psObj instanceof List){
-                for(int pi = 0; pi < ((List) psObj).size(); pi++){
-                    Object o = ((List) psObj).get(pi);
-                    if(!(o instanceof java.util.Map)) continue;
-                    String u = s(get((java.util.Map) o, "url"));
-                    if(u.length() == 0) continue;
-                    // 图片同样走中转
-                    if(srv.length() > 0 && haveSig){
-                        u = dlBase + "?type=image&id=" + v.id + "&i=" + pi
-                                + "&ts=" + v.serverDlTs + "&tk=" + v.serverDlTk;
-                    }
-                    if(!v.images.contains(u)) v.images.add(u);
-                }
-            }
-            if(v.coverUrl.length() > 0 && srv.length() > 0 && haveSig){
-                // 封面也换中转（海报图 pbs.twimg.com 同样被污染）
-                v.coverUrl = dlBase + "?type=image&id=" + v.id + "&i=0"
-                        + "&ts=" + v.serverDlTs + "&tk=" + v.serverDlTk;
-            }
-            return true;
-        }catch(Throwable e){
-            Log.i(TAG, "X_SRV_PARSE_ERR " + e);
-            return false;
-        }
     }
 
     // ================= fxtwitter =================
@@ -555,7 +410,7 @@ public class XParser {
                 String poster = s(get(vd, "poster"));
                 if(poster.length() > 0) v.coverUrl = poster;
                 List vs = (List) get(vd, "variants");
-                String best = pickMp4(vs);
+                String best = pickMp4(vs, v);
                 if(best.length() > 0){
                     v.videos.add(best);
                     Object ar = get(vd, "aspectRatio");
@@ -580,7 +435,7 @@ public class XParser {
                     String mu = s(get(m, "media_url_https"));
                     java.util.Map vi = (java.util.Map) get(m, "video_info");
                     if(vi != null){
-                        String best = pickMp4((List) get(vi, "variants"));
+                        String best = pickMp4((List) get(vi, "variants"), v);
                         if(best.length() > 0 && !v.videos.contains(best)){
                             v.videos.add(best);
                             v.videoSize.add("");
@@ -602,7 +457,7 @@ public class XParser {
     }
 
     /** 从 variants 里挑码率最高的 video/mp4（有 bitrate 就比码率，否则取最后一个） */
-    static String pickMp4(List variants){
+    static String pickMp4(List variants, XVideo v){
         String best = "";
         long bestBr = -1;
         if(!(variants instanceof List)) return "";
@@ -617,6 +472,20 @@ public class XParser {
             if(src.length() == 0) continue;
             long br = l(get(m, "bitrate"));
             if(br >= bestBr){ bestBr = br; best = src; }
+            // 档位：URL 里带 /{w}x{h}/ 尺寸
+            if(v != null){
+                java.util.regex.Matcher mm = Pattern.compile("/(\\d+)x(\\d+)/").matcher(src);
+                String label = "MP4", gw = "0", gh = "0";
+                if(mm.find()){
+                    gw = mm.group(1); gh = mm.group(2);
+                    label = Math.min(Integer.parseInt(gw), Integer.parseInt(gh)) + "P";
+                } else if(br > 0){
+                    label = (br / 1000) + "kbps";
+                }
+                boolean dup = false;
+                for(String[] ex : v.gears) if(ex[1].equals(src)) dup = true;
+                if(!dup) v.gears.add(new String[]{label, src, gw, gh});
+            }
         }
         return best;
     }
@@ -647,9 +516,6 @@ public class XParser {
         return httpGetText(ctx, url, timeout, false);
     }
 
-    /**
-     * @param isApi 走内置服务器 /api/ 时 true：需要 HMAC 鉴权头（X-TS/X-NONCE/X-SIGN）
-     */
     static String httpGetText(Context ctx, String url, int timeout, boolean isApi){
         HttpURLConnection c = null;
         try{
@@ -657,31 +523,7 @@ public class XParser {
             c = (HttpURLConnection) new URL(url).openConnection();
             c.setRequestProperty("User-Agent", UA);
             c.setRequestProperty("Accept", "application/json,*/*");
-            if(isApi){
-                c.setRequestProperty("Referer", "");
-                // 服务器 HMAC 鉴权：X-TS / X-NONCE / X-SIGN
-                try{
-                    String ts = String.valueOf(System.currentTimeMillis() / 1000);
-                    String nonce = java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-                    String path = "/api/x/parse";
-                    String msg = path + "\n" + ts + "\n" + nonce;
-                    String key = MainActivity.srvHmacKeyS(ctx);
-                    if(key.length() > 0){
-                        javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
-                        mac.init(new javax.crypto.spec.SecretKeySpec(key.getBytes("UTF-8"), "HmacSHA256"));
-                        byte[] raw = mac.doFinal(msg.getBytes("UTF-8"));
-                        StringBuilder sb = new StringBuilder();
-                        for(byte b : raw) sb.append(String.format("%02x", b));
-                        c.setRequestProperty("X-TS", ts);
-                        c.setRequestProperty("X-NONCE", nonce);
-                        c.setRequestProperty("X-SIGN", sb.toString());
-                    }
-                }catch(Throwable t){
-                    Log.i(TAG, "X_SIGN_ERR " + t);
-                }
-            } else {
-                c.setRequestProperty("Referer", "https://x.com/");
-            }
+            c.setRequestProperty("Referer", "https://x.com/");
             c.setConnectTimeout(timeout);
             c.setReadTimeout(timeout);
             int code = c.getResponseCode();
