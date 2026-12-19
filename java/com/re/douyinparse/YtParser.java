@@ -1,27 +1,21 @@
 package com.re.douyinparse;
 
 import android.content.Context;
-import android.util.Log;
 import java.io.ByteArrayOutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
-/**
- * YouTube 解析器 —— 走自建服务器（服务器用 yt-dlp + 机场代理）。
- *
- * 设计要点：
- *  - 本地直连 YouTube 不可能（DNS 污染 + 风控），必须服务器中转
- *  - 部分视频被 YouTube 风控（LOGIN_REQUIRED），服务器会返回 yt_login_required，
- *    App 端要明确提示「这条视频需要登录 Cookie，无法解析」
- *  - 播放列表（playlist）支持，返回所有条目，App 端逐个点开解析
- */
+/** YouTube 播放和下载仅使用手机网络。 */
 public class YtParser {
 
-    static final String TAG = "DYP";
+    static final String PAGE_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            + "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    private static final int PAGE_MS = 12000;
     static final String UA = "Mozilla/5.0 (Linux; Android 12; Pixel 5) AppleWebKit/537.36 "
             + "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
 
@@ -32,10 +26,46 @@ public class YtParser {
         public String author = "";
         public String thumb = "";
         public long durationSec = 0;
-        public String videoUrl = "";   // 服务器解析出的直链（可能 HLS）
+        public String videoUrl = "";   // YouTube CDN 视频地址
         public String audioUrl = "";
+        String videoOnlyUrl = "";
+        boolean webmAudio;
+
+        boolean hasAudioLink(){ return !isPlaylist() && isDirectMedia(audioUrl) && !audioUrl.equals(videoUrl); }
+        boolean hasSilentLink(){ return !isPlaylist() && isDirectMedia(videoOnlyUrl); }
+        String mp3Source(String selected){
+            if(hasAudioLink()) return audioUrl;
+            if(!containsVideo(selected)) return "";
+            if(muxedUrls.contains(selected) || (muxed && videoUrl.equals(selected))) return selected;
+            return muxed && isDirectMedia(videoUrl) ? videoUrl : "";
+        }
+        String trackCards(){
+            StringBuilder b = new StringBuilder();
+            if(hasSilentLink()) b.append("【视频直链·无声】").append(videoOnlyUrl).append('\n');
+            if(hasAudioLink()) b.append("【音频直链】").append(audioUrl).append('\n');
+            return b.toString();
+        }
+        String previewStatus(){
+            if(hasAudioLink() && hasSilentLink()) return "音视频轨可分别复制 · 未合成";
+            if(hasAudioLink()) return "有独立音轨 · 可复制或转 MP3";
+            if(hasSilentLink()) return "仅有无声视频直链";
+            if(err.contains("SABR")) return "仅分段播放 · 暂无可用直链";
+            if(err.contains("403")) return "媒体读取被拒绝（403）· 无可用直链";
+            if(err.contains("429")) return "请求频繁（429）· 请稍后再试";
+            if(err.contains("登录")) return "需在 YouTube 验证 · 无可用直链";
+            return "官方播放器 · 暂无可用直链";
+        }
+        public boolean muxed;
+        final java.util.Set<String> muxedUrls = new java.util.HashSet<String>();
+
+        /** 每档单独判断音轨。音画合一流无需再拼独立音轨。 */
+        String audioFor(String selected){
+            if(selected == null || selected.isEmpty() || isRelay(selected)
+                    || (muxed && selected.equals(videoUrl)) || muxedUrls.contains(selected)) return "";
+            return audioUrl == null || selected.equals(audioUrl) ? "" : audioUrl;
+        }
         public String err = "";
-        /** 全部视频档 {标签, url} —— Invidious 路径才填充（1080P / 720P ...） */
+        /** 全部视频档 {标签, url}，按分辨率降序排列 */
         public final List<String[]> gears = new ArrayList<String[]>();
         public String pageUrl = "";
 
@@ -47,12 +77,17 @@ public class YtParser {
         }
         public final List<Item> items = new ArrayList<Item>();
 
-        /** 服务器机场流量标记 */
-        public boolean subUsable = true;
-        public String subReason = "";
-
+        boolean containsVideo(String url){
+            if(!ok() || url == null || url.isEmpty()) return false;
+            if(url.equals(videoUrl)) return true;
+            for(String[] g:gears) if(g.length>=2 && url.equals(g[1])) return true;
+            return false;
+        }
+        public boolean hasMetadataOnly(){
+            return !ok() && !isPlaylist() && !hasAudioLink() && !hasSilentLink() && id.matches("[A-Za-z0-9_-]{11}") && !title.isEmpty();
+        }
         public boolean isPlaylist(){ return !items.isEmpty(); }
-        public boolean ok(){ return isPlaylist() || videoUrl.length() > 0; }
+        public boolean ok(){ return (isPlaylist() || canUseMedia(videoUrl, audioFor(videoUrl))) && err.isEmpty(); }
 
         public String toResultJson(){
             StringBuilder b = new StringBuilder(2048);
@@ -63,8 +98,8 @@ public class YtParser {
             kv(b, "i_dur", durationSec > 0 ? String.valueOf(durationSec * 1000) : "");
             kv(b, "i_cover", thumb);
             kv(b, "i_platform", "YouTube");
-            if(videoUrl.length() > 0) kv(b, "i_play", videoUrl);
-            if(audioUrl.length() > 0) kv(b, "i_audio", audioUrl);
+            if(ok() && isDirectMedia(videoUrl)) kv(b, "i_play", videoUrl);
+            if(hasAudioLink()) kv(b, "i_audio", audioUrl);
             b.append('}');
             return b.toString();
         }
@@ -101,304 +136,298 @@ public class YtParser {
         return u.contains("youtube.com") || u.contains("youtu.be");
     }
 
-    /** 主入口：走服务器解析。
-     *  实测结论（2026-10）：googlevideo 直链的 ip= 参数绑定解析 IP，
-     *  strip 后 403，用户自己的代理拿不到直链 —— direct 模式对 YouTube 无效。
-     *  因此统一走服务器中转（yt-dlp 下载合并 mp4 进缓存，App 走 /api/yt/file）。
-     *  服务器到期后：用户可自建服务器（源码开源）填进设置，功能不受影响。 */
-    public static YtVideo resolve(Context ctx, String url){
-        return resolveServer(ctx, url, true);
+    static boolean isRelay(String url){
+        if(url == null || !url.contains("/api/yt/")) return false;
+        try{
+            String path = new URL(url).getPath();
+            return path.endsWith("/api/yt/stream") || path.endsWith("/api/yt/file");
+        }catch(Exception e){ return false; }
     }
 
-    /** direct 参数可选的服务器解析 */
-    public static YtVideo resolveServer(Context ctx, String url, boolean direct){
+    static boolean isDirectMedia(String url){
+        if(url == null || !url.startsWith("https://")) return false;
+        try{
+            URL u = new URL(url);
+            String host = u.getHost().toLowerCase(java.util.Locale.ROOT);
+            return u.getUserInfo() == null && (u.getPort() == -1 || u.getPort() == 443) && (host.equals("googlevideo.com") || host.endsWith(".googlevideo.com"))
+                    && !u.getPath().isEmpty() && !isRelay(url);
+        }catch(Exception e){ return false; }
+    }
+
+    static boolean canUseMedia(String video, String audio){
+        return isDirectMedia(video) && (audio == null || audio.isEmpty() || isDirectMedia(audio));
+    }
+
+    static String canonicalUrl(String input){
+        String id = YtInvidious.extractId(input);
+        return id.isEmpty() ? input : "https://www.youtube.com/watch?v=" + id;
+    }
+
+    private static YtVideo fromPlayer(String url, String id, YtInnerTube.Result r){
         YtVideo v = new YtVideo();
         v.pageUrl = url;
-        if(url == null || url.length() == 0){ v.err = "空链接"; return v; }
-
-        // ★ 第一优先级：Invidious 公共实例直连（免服务器、免登录、支持 Range）
-        //
-        // 为什么放最前：2026-11 起 YouTube 网页端 streamingData 不再下发 url，
-        // 手机抓页面拿不到流地址；同时自建服务器 /api/yt/parse 被 YouTube 风控
-        // 一挂就是 110 秒无响应。Invidious 在它自己的服务端做完整解析，
-        // 手机直接问它要结果即可，既不消耗自家服务器流量，也不会被风控拖死。
-        try{
-            YtInvidious.Result inv = YtInvidious.resolve(ctx, url);
-            if(inv != null && inv.ok()){
-                v.id = inv.id;
-                v.title = inv.title;
-                v.author = inv.author;
-                v.thumb = inv.thumb;
-                v.durationSec = inv.durationSec;
-                v.videoUrl = inv.videoUrl;
-                v.audioUrl = inv.audioUrl;
-                // 多档直链透传：下载时可以选清晰度
-                for(String[] g : inv.gears) v.gears.add(new String[]{ g[0], g[1] });
-                Log.i(TAG, "YT_INV_USED src=" + inv.source + " q=" + inv.qualityHeight + "p"
-                        + " gears=" + v.gears.size());
-                return v;
-            }
-            Log.i(TAG, "YT_INV_FALLBACK " + (inv == null ? "null" : inv.err));
-        }catch(Throwable t){
-            Log.i(TAG, "YT_INV_WRAP_ERR " + t);
-        }
-
-        // ★ 第二优先级：本机页面直连 + n-sig WebView 求解（B 方案）
-        //
-        // Invidious 公共实例不稳定（经常 403/401/SSL 中断），需要一条完全自主的路。
-        // 做法：手机直接抓 watch 页 → 从 ytInitialPlayerResponse 拿 adaptiveFormats 的
-        // itag/contentLength 等元数据 → 用隐藏 WebView 跑 YouTube 自己的 player.js
-        // 求出 n → 拼出 googlevideo 直链 → 直接拉流。
-        try{
-            YtVideo local = resolveLocalWithJs(ctx, url);
-            if(local != null && local.videoUrl.length() > 0){
-                Log.i(TAG, "YT_LOCAL_OK v=" + local.videoUrl.length());
-                return local;
-            }
-        }catch(Throwable t){
-            Log.i(TAG, "YT_LOCAL_ERR " + t);
-        }
-
-        String srv = MainActivity.effSrvS(ctx);
-        if(srv.length() == 0){
-            v.err = "YouTube 解析失败：Invidious 实例不可用，且未配置服务器";
-            return v;
-        }
-
-        try{
-            String uid = MainActivity.ytUid(ctx);
-            // direct=1：服务器只 dump-json 拿 googlevideo 直链（已 strip ip=），
-            // App 优先直连播放（走本机代理），403 再回退 /api/yt/stream 服务器中转
-            String api = srv + "/api/yt/parse?url=" + java.net.URLEncoder.encode(url, "UTF-8")
-                    + "&uid=" + uid + (direct ? "&direct=1" : "");
-            String js = httpGetApi(ctx, api, 600000);
-            if(js == null || js.length() < 50){
-                v.err = "服务器无响应";
-                return v;
-            }
-            Object root = XParser.Json.parse(js);
-            if(!(root instanceof java.util.Map)){ v.err = "响应格式错误"; return v; }
-            java.util.Map r = (java.util.Map) root;
-
-            boolean ok = "true".equals(s(get(r, "ok"))) || Boolean.TRUE.equals(get(r, "ok"));
-            if(!ok){
-                String err = s(get(r, "err"));
-                if("yt_login_required".equals(err) || err.contains("Sign in")){
-                    v.err = "这条视频被 YouTube 风控（需登录 Cookie），暂无法解析";
-                } else if("yt_bot_check".equals(err) || err.contains("not a bot")){
-                    v.err = "YouTube 机器人验证拦截，稍后再试";
-                } else if(err.length() > 0){
-                    v.err = err;
-                } else {
-                    v.err = "解析失败";
-                }
-                return v;
-            }
-
-            v.subUsable = !"false".equals(s(get(r, "sub_usable")));
-            v.subReason = s(get(r, "sub_reason"));
-
-            String type = s(get(r, "type"));
-            if("playlist".equals(type)){
-                Object items = get(r, "items");
-                if(items instanceof List){
-                    for(Object o : (List) items){
-                        if(!(o instanceof java.util.Map)) continue;
-                        java.util.Map m = (java.util.Map) o;
-                        YtParser.YtVideo.Item it = new YtParser.YtVideo.Item();
-                        it.id = s(get(m, "id"));
-                        it.title = s(get(m, "title"));
-                        it.durSec = l(get(m, "dur"));
-                        if(it.id.length() > 0) v.items.add(it);
-                    }
-                }
-                if(v.items.isEmpty()) v.err = "播放列表为空";
-                return v;
-            }
-
-            v.id = s(get(r, "id"));
-            v.title = s(get(r, "title"));
-            v.author = s(get(r, "author"));
-            v.thumb = s(get(r, "thumb"));
-            v.durationSec = l(get(r, "duration"));
-            v.videoUrl = s(get(r, "video_url"));
-            v.audioUrl = s(get(r, "audio_url"));
-            // STREAM:// 前缀：服务器流式中转（服务器拉 googlevideo 回传，Range 支持）
-            if(v.videoUrl.startsWith("STREAM://")){
-                String vid = v.videoUrl.substring(9);
-                v.videoUrl = srv + "/api/yt/stream?id=" + vid + "&uid=" + MainActivity.ytUid(ctx);
-            }
-            if(v.videoUrl.length() == 0 && v.id.length() > 0){
-                // 服务器已把合并好的 mp4 存进缓存，走 /api/yt/file 中转（支持 Range）
-                v.videoUrl = srv + "/api/yt/file?id=" + v.id;
-            }
-            if(v.videoUrl.length() == 0) v.err = "没有拿到视频地址";
-            return v;
-        }catch(Throwable t){
-            Log.i(TAG, "YT_PARSE_ERR " + t);
-            v.err = "解析异常: " + t;
-            return v;
-        }
-    }
-
-    /**
-     * B 方案：本机直连 YouTube 页 + WebView 解 n-sig。
-     *
-     * 步骤：
-     *   1. 手机抓 watch 页（走用户代理，实测可拿到完整 ytInitialPlayerResponse）
-     *   2. 抠 streamingData.adaptiveFormats
-     *   3. 用隐藏 WebView 载入 YouTube 页面，把 player.js 跑起来
-     *   4. 让 player.js 自己算出 n，改写 URL
-     *
-     * 失败返回 null，上层继续回退服务器。
-     */
-    static YtVideo resolveLocalWithJs(Context ctx, String url){
-        String id = YtInvidious.extractId(url);
-        if(id.length() == 0) return null;
-        YtVideo v = new YtVideo();
         v.id = id;
-        v.pageUrl = url;
-
-        String page = httpGetText(ctx, "https://www.youtube.com/watch?v=" + id, 30000);
-        if(page == null || page.length() < 5000){
-            Log.i(TAG, "YT_LOCAL_PAGE_EMPTY");
-            return null;
-        }
-        String pr = YtJsSolver.extractJsonObject(page, "ytInitialPlayerResponse");
-        if(pr == null || pr.length() < 500){
-            Log.i(TAG, "YT_LOCAL_NO_PR");
-            return null;
-        }
-        v.title = YtJsSolver.jgetStr(pr, "title");
-        v.author = YtJsSolver.jgetStr(pr, "author");
-        try{ v.durationSec = Long.parseLong(YtJsSolver.jgetStr(pr, "lengthSeconds").trim()); }catch(Throwable t){}
+        v.title = r.title;
+        v.author = r.author;
+        v.durationSec = r.durationSec;
         v.thumb = "https://i.ytimg.com/vi/" + id + "/maxresdefault.jpg";
-
-        boolean needsJs = YtJsSolver.needsJsSolver(pr);
-        Log.i(TAG, "YT_LOCAL_PR len=" + pr.length() + " needsJs=" + needsJs);
-
-        String[] picked = YtJsSolver.pickBestFormats(pr);
-        if(picked != null && picked[0] != null && picked[0].startsWith("http")){
-            v.videoUrl = picked[0];
-            v.audioUrl = picked[1] != null ? picked[1] : "";
-            Log.i(TAG, "YT_LOCAL_DIRECT v=" + v.videoUrl.length());
-            return v;
-        }
-
-        String raw = picked != null && picked.length > 2 && picked[2] != null ? picked[2] : "";
-        if(raw.length() == 0){
-            Log.i(TAG, "YT_LOCAL_NO_RAW");
-            return null;
-        }
-        String solved = YtInvidious.ytSolveNByWebView(ctx, raw);
-        if(solved.length() == 0 || !solved.startsWith("http")){
-            Log.i(TAG, "YT_LOCAL_SOLVE_FAIL");
-            return null;
-        }
-        v.videoUrl = solved;
-        v.audioUrl = "";
-        Log.i(TAG, "YT_LOCAL_SOLVED len=" + solved.length());
+        v.videoUrl = r.videoUrl;
+        v.audioUrl = r.audioUrl;
+        v.muxed = r.muxed;
+        v.muxedUrls.addAll(r.muxedUrls);
+        v.gears.addAll(r.gears);
+        v.err = r.err;
         return v;
     }
 
-    /** 简单 GET 文本（走用户代理） */
+    private static YtInnerTube.Result pageResult(Context ctx, String id) throws InterruptedException {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<String> data = new AtomicReference<String>();
+        final AtomicReference<String> error = new AtomicReference<String>();
+        YtPageSolve.resolve(ctx,id,PAGE_MS,new YtPageSolve.Cb(){
+            public void onDone(String json,String err){
+                data.set(json); error.set(err); latch.countDown();
+            }
+        });
+        YtInnerTube.Result result = new YtInnerTube.Result();
+        result.id = id;
+        if(!latch.await(PAGE_MS+1000,TimeUnit.MILLISECONDS)) result.err = "页面回调超时";
+        else if(data.get() == null) result.err = error.get() == null ? "页面无响应" : error.get();
+        else YtInnerTube.parsePublic(data.get(),result);
+        return result;
+    }
+
+    static YtInnerTube.Result htmlResult(String page, String id){
+        YtInnerTube.Result result = new YtInnerTube.Result();
+        result.id = id;
+        String raw = YtJsSolver.extractJsonObject(page, "ytInitialPlayerResponse");
+        if(raw == null) result.err = page == null ? "网页请求失败" : "页面未包含播放器响应";
+        else YtInnerTube.parsePublic(raw,result);
+        return result;
+    }
+
+    static String localReason(String current, String next){
+        if(next == null || next.isEmpty()) return current;
+        if(current == null || current.isEmpty() || next.contains("LOGIN_REQUIRED")
+                || next.startsWith("UNPLAYABLE") || next.startsWith("AGE_CHECK_REQUIRED")) return next;
+        if(current.contains("LOGIN_REQUIRED") || current.startsWith("UNPLAYABLE")
+                || current.startsWith("AGE_CHECK_REQUIRED")) return current;
+        if(next.contains("SABR") || next.contains("需要签名")) return next;
+        return current;
+    }
+
+    static String publicPage(String input, String id){
+        if(id == null || !id.matches("[A-Za-z0-9_-]{11}")) return "";
+        if(input != null && input.contains("/shorts/" + id)) return "https://www.youtube.com/shorts/" + id;
+        return "https://www.youtube.com/watch?v=" + id;
+    }
+
+    private static YtVideo readyVideo(String url, String id, YtInnerTube.Result r,
+                                      YtVideo meta, YtMediaCheck check){
+        YtVideo ready = fromPlayer(url,id,r);
+        if(ready.title.isEmpty()) ready.title = meta.title;
+        if(ready.author.isEmpty()) ready.author = meta.author;
+        if(ready.durationSec == 0) ready.durationSec = meta.durationSec;
+        check.copyTracks(ready);
+        return ready;
+    }
+
+    /**
+     * 解析顺序（参考 yt-dlp）：先取 watch 页面拿 visitorData，再依次用
+     * visionOS / Android VR / iOS Producer 客户端身份调 InnerTube player
+     * 接口拿明文直链；都不行再退回网页 ytInitialPlayerResponse 和 WebView。
+     * 只有读到真实的媒体数据才交给播放和下载。
+     */
+    public static YtVideo resolve(Context ctx, String input){
+        YtVideo v = new YtVideo();
+        if(input == null || input.trim().isEmpty()){ v.err = "空链接"; return v; }
+        String id = YtInvidious.extractId(input);
+        if(id.isEmpty()) return YtCatalog.load(ctx,input,false);
+        String url = publicPage(input,id);
+        v.id = id;
+        v.pageUrl = url;
+        DypLog.i("YT_START id=" + id + " route=phone page=" + (url.contains("/shorts/") ? "shorts" : "watch"));
+        YtMediaCheck check = new YtMediaCheck(ctx,id);
+        String reason = "";
+        boolean sawSabrOnly = false;
+        boolean sawLogin = false;
+        // 1) watch 页面：提取 visitorData（player 接口防机器人必需），同时留作网页兜底
+        String page = null;
+        if(System.currentTimeMillis() >= localCooldownUntil){
+            page = httpGetText(ctx,url,8500);
+        }
+        String visitorData = YtPlayerApi.extractVisitorData(page);
+        if(visitorData.isEmpty() && System.currentTimeMillis() >= localCooldownUntil){
+            // watch 页没取到（同意页/登录页等）：换 embed 页和首页再取
+            visitorData = YtPlayerApi.extractVisitorData(
+                    httpGetText(ctx,"https://www.youtube.com/embed/" + id,6000));
+            if(visitorData.isEmpty()){
+                visitorData = YtPlayerApi.extractVisitorData(
+                        httpGetText(ctx,"https://www.youtube.com/",6000));
+            }
+        }
+        DypLog.i("YT_VISITOR id=" + id + " has=" + !visitorData.isEmpty()
+                + " ytLogin=" + YtPlayerApi.ytAuthReady(ctx));
+        // 2) InnerTube player 接口，多客户端依次尝试
+        for(YtPlayerApi.Client client : YtPlayerApi.CLIENTS){
+            if(Thread.currentThread().isInterrupted()){ v.err="解析已取消"; return v; }
+            if(System.currentTimeMillis() < localCooldownUntil || check.stopped()) break;
+            if(client.authOnly && !YtPlayerApi.ytAuthReady(ctx)) continue;
+            YtInnerTube.Result r = YtPlayerApi.fetch(ctx,id,visitorData,client);
+            if(r.err.contains("429")){
+                localCooldownUntil = System.currentTimeMillis() + 3 * 60 * 1000L;
+            }
+            copyMetadata(v,r);
+            sawSabrOnly |= r.sabr && r.videos.isEmpty() && !r.manifest;
+            sawLogin |= r.err.startsWith("LOGIN_REQUIRED");
+            DypLog.i("YT_SOURCE id=" + id + " source=" + client.key
+                    + " videos=" + r.videos.size() + " audios=" + r.audios.size()
+                    + " formats=" + r.videoFormats + "/" + r.audioFormats + " sabr=" + r.sabr
+                    + " manifest=" + r.manifest
+                    + (r.err.isEmpty() ? "" : " err=" + r.err));
+            if(check.select(r)) return readyVideo(url,id,r,v,check);
+            reason = localReason(reason,r.err);
+            // 视频本身不可用（已删除/私有）时换客户端也没用，直接停
+            if(r.err.startsWith("ERROR") || r.err.startsWith("UNPLAYABLE")) break;
+        }
+        // 3) 网页 ytInitialPlayerResponse 兜底（复用已取的页面，不重复请求）
+        if(page != null && !check.stopped()
+                && System.currentTimeMillis() >= localCooldownUntil
+                && !Thread.currentThread().isInterrupted()){
+            YtInnerTube.Result r = htmlResult(page,id);
+            copyMetadata(v,r);
+            sawSabrOnly |= r.sabr && r.videos.isEmpty() && !r.manifest;
+            sawLogin |= r.err.startsWith("LOGIN_REQUIRED");
+            DypLog.i("YT_SOURCE id=" + id + " source=html"
+                    + " videos=" + r.videos.size() + " audios=" + r.audios.size()
+                    + " formats=" + r.videoFormats + "/" + r.audioFormats + " sabr=" + r.sabr
+                    + " manifest=" + r.manifest + " config=" + r.hasStreamConfig);
+            if(check.select(r)) return readyVideo(url,id,r,v,check);
+            reason = localReason(reason,r.err);
+        }
+        // 4) WebView 页面兜底
+        if(!check.stopped() && System.currentTimeMillis() >= localCooldownUntil
+                && !Thread.currentThread().isInterrupted()){
+            try{
+                YtInnerTube.Result r = pageResult(ctx,id);
+                copyMetadata(v,r);
+                sawSabrOnly |= r.sabr && r.videos.isEmpty() && !r.manifest;
+                sawLogin |= r.err.startsWith("LOGIN_REQUIRED");
+                DypLog.i("YT_SOURCE id=" + id + " source=webview"
+                        + " videos=" + r.videos.size() + " audios=" + r.audios.size()
+                        + " formats=" + r.videoFormats + "/" + r.audioFormats + " sabr=" + r.sabr
+                        + " manifest=" + r.manifest);
+                if(check.select(r)) return readyVideo(url,id,r,v,check);
+                reason = localReason(reason,r.err);
+            }catch(InterruptedException e){
+                Thread.currentThread().interrupt(); v.err = "解析已取消"; return v;
+            }catch(Exception e){ DypLog.i("YT_PAGE_ERR " + e.getClass().getSimpleName()); }
+        }
+        if(Thread.currentThread().isInterrupted()){ v.err = "解析已取消"; return v; }
+        if(System.currentTimeMillis() < localCooldownUntil) reason = "YouTube 请求频繁（HTTP 429），请稍后重试";
+        else if(sawSabrOnly && sawLogin) reason = "仅取得 SABR 分段信息，另一页面要求登录或验证";
+        else if(reason.contains("LOGIN_REQUIRED")) reason = "YouTube 要求登录或进行验证";
+        else if(reason.contains("SABR")) reason = "仅提供 SABR 分段播放";
+        else if(reason.isEmpty()) reason = "没有可直接读取的视频流";
+        v.err = check.reason(reason);
+        check.copyTracks(v);
+        if(v.hasAudioLink() || v.hasSilentLink()){
+            DypLog.i("YT_PARTIAL id="+id+" audio="+v.hasAudioLink()+" silentVideo="+v.hasSilentLink());
+        }
+        if(v.title.isEmpty() && !check.stopped() && System.currentTimeMillis() >= localCooldownUntil){
+            String endpoint = "https://www.youtube.com/oembed?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D"
+                    + id + "&format=json";
+            applyOEmbed(v,httpGetText(ctx,endpoint,4000));
+        }
+        DypLog.i("YT_LOCAL_ONLY id=" + id);
+        if(v.hasMetadataOnly()) DypLog.i("YT_INFO_ONLY id=" + id + " seconds=" + v.durationSec);
+        return v;
+    }
+
+    static String embedUrl(String id){
+        if(id == null || !id.matches("[A-Za-z0-9_-]{11}")) return "";
+        return "https://www.youtube.com/embed/" + id + "?playsinline=1&autoplay=0&fs=0";
+    }
+
+    static void applyOEmbed(YtVideo v, String json){
+        if(json == null || json.isEmpty() || v.ok() || !v.title.isEmpty() || embedUrl(v.id).isEmpty()) return;
+        try{
+            Object body = XParser.Json.parse(json);
+            if(!(body instanceof java.util.Map)) return;
+            java.util.Map data = (java.util.Map)body;
+            if(!"video".equals(data.get("type")) || !"YouTube".equals(data.get("provider_name"))) return;
+            // 校验响应指向当前视频，不加载返回的 HTML。
+            String html = s(data.get("html"));
+            String src = "src=" + '"' + "https://www.youtube.com/embed/" + v.id;
+            if(!html.contains(src + "?") && !html.contains(src + '"')) return;
+            if(!(data.get("title") instanceof String)) return;
+            v.title = s(data.get("title")).trim();
+            v.author = s(data.get("author_name")).trim();
+            v.thumb = "https://i.ytimg.com/vi/" + v.id + "/hqdefault.jpg";
+        }catch(Exception ignored){}
+    }
+
+    private static void copyMetadata(YtVideo v, YtInnerTube.Result info){
+        if(info != null && !info.title.isEmpty() && !v.id.isEmpty() && v.id.equals(info.id)){
+            v.title = info.title;
+            v.author = info.author;
+            v.durationSec = info.durationSec;
+            v.thumb = "https://i.ytimg.com/vi/" + v.id + "/hqdefault.jpg";
+        }
+    }
+
+    private static volatile long localCooldownUntil;
+
+    /** 使用手机网络读取 YouTube 网页及官方 oEmbed。 */
     static String httpGetText(Context ctx, String url, int readMs){
         HttpURLConnection c = null;
         java.io.InputStream in = null;
         try{
             c = MainActivity.openConn(ctx, url);
-            c.setConnectTimeout(15000);
+            boolean metadata = url.startsWith("https://www.youtube.com/oembed?");
+            c.setConnectTimeout(metadata ? 3500 : 6000);
             c.setReadTimeout(readMs);
-            c.setRequestProperty("User-Agent",
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                            + "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-            c.setRequestProperty("Accept", "text/html,application/xhtml+xml,*/*");
-            c.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
-            // 桌面 UA 必须配套 Sec-Fetch 头，否则 YouTube 会退回精简页
-            c.setRequestProperty("Sec-Fetch-Dest", "document");
-            c.setRequestProperty("Sec-Fetch-Mode", "navigate");
-            c.setRequestProperty("Sec-Fetch-Site", "none");
-            c.setRequestProperty("Sec-Fetch-User", "?1");
-            c.setRequestProperty("Upgrade-Insecure-Requests", "1");
+            c.setRequestProperty("User-Agent",PAGE_UA);
+            if(metadata){
+                c.setRequestProperty("Accept","application/json");
+            }else{
+                c.setRequestProperty("Accept", "text/html,application/xhtml+xml,*/*");
+                c.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
+                // 桌面 UA 必须配套 Sec-Fetch 头，否则 YouTube 会退回精简页
+                c.setRequestProperty("Sec-Fetch-Dest", "document");
+                c.setRequestProperty("Sec-Fetch-Mode", "navigate");
+                c.setRequestProperty("Sec-Fetch-Site", "none");
+                c.setRequestProperty("Sec-Fetch-User", "?1");
+                c.setRequestProperty("Upgrade-Insecure-Requests", "1");
+                // 跳过地区同意页，否则页面里没有 visitorData
+                c.setRequestProperty("Cookie", "CONSENT=YES+cb.20240101-01-p0.en+FX+1; SOCS=CAI");
+            }
             int code = c.getResponseCode();
             if(code < 200 || code >= 300){
-                Log.i(TAG, "YT_LOCAL_HTTP " + code);
+                DypLog.i("YT_LOCAL_HTTP " + code);
+                // 429 限流：进入 3 分钟冷却，避免播放重试反复触发持续 429
+                if(code == 429){
+                    localCooldownUntil = System.currentTimeMillis() + 3 * 60 * 1000L;
+                    DypLog.i("YT_LOCAL_COOLDOWN_SET 429 触发 3 分钟冷却");
+                }
                 return null;
             }
             in = c.getInputStream();
             ByteArrayOutputStream bo = new ByteArrayOutputStream();
             byte[] buf = new byte[16384];
-            int n; int guard = 0;
+            int n; int limit = metadata ? 65536 : 16777216;
             while((n = in.read(buf)) > 0){
+                if(bo.size() + n > limit) return null;
                 bo.write(buf, 0, n);
-                if(++guard > 2048) break;
             }
             return new String(bo.toByteArray(), "UTF-8");
         }catch(Throwable t){
-            Log.i(TAG, "YT_LOCAL_GEX " + t);
+            DypLog.i("YT_LOCAL_GEX " + t.getClass().getSimpleName());
             return null;
         }finally{
             try{ if(in != null) in.close(); }catch(Throwable t){}
             try{ if(c != null) c.disconnect(); }catch(Throwable t){}
         }
-    }
-
-    /** 带 HMAC 鉴权的 GET（服务器 API：永不套用户代理） */
-    static String httpGetApi(Context ctx, String url, int timeout){
-        HttpURLConnection c = null;
-        try{
-            // 服务器 API 强制直连：用户代理可能不通（YouTube 服务器必须能直连）
-            c = (HttpURLConnection) new URL(url).openConnection();
-            c.setRequestProperty("User-Agent", UA);
-            c.setRequestProperty("Accept", "application/json,*/*");
-            // HMAC 鉴权
-            try{
-                String ts = String.valueOf(System.currentTimeMillis() / 1000);
-                String nonce = java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-                String path = "/api/yt/parse";
-                String msg = path + "\n" + ts + "\n" + nonce;
-                String key = MainActivity.srvHmacKeyS(ctx);
-                if(key.length() > 0){
-                    javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
-                    mac.init(new javax.crypto.spec.SecretKeySpec(key.getBytes("UTF-8"), "HmacSHA256"));
-                    byte[] raw = mac.doFinal(msg.getBytes("UTF-8"));
-                    StringBuilder sb = new StringBuilder();
-                    for(byte b : raw) sb.append(String.format("%02x", b));
-                    c.setRequestProperty("X-TS", ts);
-                    c.setRequestProperty("X-NONCE", nonce);
-                    c.setRequestProperty("X-SIGN", sb.toString());
-                }
-            }catch(Throwable t){
-                Log.i(TAG, "YT_SIGN_ERR " + t);
-            }
-            c.setConnectTimeout(15000);
-            // 读超时从 600 秒收到 75 秒。
-            // 原来写 600000（10 分钟），但服务器 /api/yt/parse 被 YouTube 风控时
-            // 是「连上了、一个字节都不发」的挂死状态，10 分钟里用户只能干等。
-            // 75 秒足够 yt-dlp 正常跑完一条单视频；超了就当失败，让上层给提示。
-            c.setReadTimeout(timeout > 75000 ? 75000 : timeout);
-            int code = c.getResponseCode();
-            if(code < 200 || code >= 300){
-                Log.i(TAG, "YT_HTTP " + code + " " + url);
-                return null;
-            }
-            java.io.InputStream in = c.getInputStream();
-            ByteArrayOutputStream bo = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            int n;
-            while((n = in.read(buf)) > 0) bo.write(buf, 0, n);
-            in.close();
-            return new String(bo.toByteArray(), "UTF-8");
-        }catch(Throwable t){
-            Log.i(TAG, "YT_HTTP_ERR " + url + " " + t);
-            return null;
-        }finally{
-            try{ if(c != null) c.disconnect(); }catch(Throwable t){}
-        }
-    }
-
-    static Object get(java.util.Map m, String k){
-        return m == null ? null : m.get(k);
     }
 
     static String s(Object o){
