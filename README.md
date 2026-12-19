@@ -1,6 +1,6 @@
 # DY解析器 (DYParse)
 
-> **作者：大爱仙尊 / 尘** ｜ 反馈群：995434160 ｜ TG 群：https://t.me/aacaixukun
+> **作者：大爱仙尊 / 尘** ｜ [个人主页 daaixz.top](https://daaixz.top) ｜ [DYParse 项目主页](https://daaixz.top/dyparse/) ｜ 反馈群：995434160 ｜ TG 群：https://t.me/aacaixukun
 
 一个轻量级的多平台内容解析 Android 客户端：粘贴分享链接即可解析视频、图文、动图，并内置独立播放器。
 
