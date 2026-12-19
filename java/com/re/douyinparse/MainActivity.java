@@ -30,24 +30,29 @@ import java.util.*;
 import java.util.regex.*;
 
 public class MainActivity extends Activity {
+    static final String TAG = "DYP";
     EditText input; TextView btn; TextView status; LinearLayout out; WebView web;
-    TextView btnPlay, btnDl, btnFull, btnAudio, btnMusic; LinearLayout actions; ImageView img;
+    TextView btnPlay, btnDl, btnFull, btnAudio, btnMusic, btnGear; LinearLayout actions; ImageView img;
+    /** 输入框右侧清空按钮 */
+    TextView btnClearInput;
+    /** 内置播放器纯音频模式：播 MP3 时不设视频 Surface、不显示视频框 */
+    volatile boolean miniAudioOnly = false;
     /** 抖音 detail 里 music.play_url 的完整 MP3（BGM），非空时显示 BGM 下载按钮 */
     String curBgm = "";
     String curBgmTitle = "";
+    /** 作品原声（作者自己录的声音）：短视频平台作品详情里的原声直链。
+     *  抖音 music.is_original=true / TikTok title 含 original sound / IG original_sound_info。
+     *  与 curBgm 可同时存在：有原声时 BGM 按钮改为提取原声。 */
+    String curOriginal = "";
+    String curOriginalTitle = "";
     /** 实况角标（LIVE），图集里标出哪张能存成 MP4 */
     TextView liveBadge;
     /** X（Twitter）多视频：一条推可带 2~4 个视频，下载前让用户选第几个 */
     final java.util.List<String> curXVideos = new java.util.ArrayList<String>();
     final java.util.List<String> curXVidDur = new java.util.ArrayList<String>();
     final java.util.List<String> curXVidSize = new java.util.ArrayList<String>();
-    /** 服务器机场流量是否可用（false = 需要用户自己挂代理） */
-    boolean xSrvUsable = true;
-    String xSrvReason = "";
     /** X 直连播放失败 → 已回退过服务器中转，防止无限循环 */
     boolean xSrvFallbackDone = false;
-    /** YouTube 直连播放失败 → 已回退过服务器流式中转，防止无限循环 */
-    boolean ytSrvFallbackDone = false;
     boolean biliSrvFallbackDone = false;
     // 小窗播放器（ExoPlayer + TextureView）
     android.view.TextureView video;
@@ -88,6 +93,20 @@ public class MainActivity extends Activity {
     long miniLastTapTime = 0;
     float miniLastTapX = 0;
     String curPlay="", curCover="", curWs="", curImgs="", curId="", curDesc="";
+    /** 当前解析目标是否为汽水音乐（用于下载分类/音质选择判定，纯数字 track_id 域名认不出） */
+    boolean curIsQishui = false;
+    /** 当前解析目标是否为 MV 视频（汽水 MV / 网易云 MV），影响扩展名与「画质/音质」文案 */
+    boolean curIsMv = false;
+    /** 当前解析目标是否为 QQ音乐（14 位 mid 域名认不出） */
+    boolean curIsQqMusic = false;
+    /** 当前解析目标是否为酷狗音乐（32 位 hash 域名认不出） */
+    boolean curIsKgMusic = false;
+    /** 当前解析目标是否为酷我音乐（5~9 位纯数字 ID 域名认不出） */
+    boolean curIsKwMusic = false;
+    /** 当前解析目标是否为 Apple Music（9~11 位纯数字 ID 域名认不出） */
+    boolean curIsAmMusic = false;
+    /** 当前解析目标的强制平台名（豆包等 CDN 域名与其它平台共享，platOf 猜不准时用它覆盖入队平台与文件名前缀） */
+    String curPlatOverride = "";
     /** TikTok 实况图动轨（| 分隔，与 curImgs 一一对应） */
     String curDyn = "";
     /** 本条是否是实况图 */
@@ -100,11 +119,20 @@ public class MainActivity extends Activity {
     String curVidUri="";
     /** YouTube direct：独立音轨直链（itag 140 m4a），与 curPlay 合并播放/下载 */
     String curAudio="";
-    /** YouTube 下载专用：解析拿到的 googlevideo 直链（播放可能 403 回退，下载仍优先直连） */
-    String ytDirectPlay="";
-    String ytDirectAudio="";
+    // 当前 YouTube 视频各档的音轨信息，切集或重新解析时清空。
+    private YtParser.YtVideo ytTracks;
+    int ytRequestGeneration;
+    private YtOfficialPlayer ytPreview;
     /** 快手：分享页给的独立音轨 m4a，非空时优先用它转 MP3 */
     String curMusic="";
+    /** 下载前是否弹画质选择（多档时） */
+    static final String KEY_DL_PICK_GEAR = "dl_pick_gear";
+    /** 画质/音质优先级（v2.1.9）：空 = 未设置（下载继续弹选择，播放默认 1080→720 降级） */
+    static final String KEY_GEAR_PRIORITY = "gear_priority";
+    /** 抖音评论功能开关（默认关）：开启后才显示「评论」按钮 */
+    static final String KEY_DY_COMMENT = "dy_comment_on";
+    /** 评论每页条数（接口上限 50） */
+    static final String KEY_DY_COMMENT_COUNT = "dy_comment_count";
     String curShowImg="";
     // ===== 主题与关于 =====
     TextView btnTheme;
@@ -114,23 +142,20 @@ public class MainActivity extends Activity {
     String curResult = "";
     static final String SP = "dyp_pref";
     static final String KEY_DARK = "dark_mode";
-    static final String KEY_PROXY_ON = "proxy_on";       // 内置代理（服务器中转）开关，默认关
     /** BT tracker 线路：0 极简 / 1 全部TCP / 2 全量（见 BtDownloader.setTrackMode） */
     static final String KEY_BT_LINE = "bt_line";
     /** 抖音访客凭据 UIFID_TEMP：由真实浏览器通过挑战后签发，缺失时 detail 接口一律 403 */
     static final String KEY_UIFID = "dy_uifid_temp";
-    /** 视频号凭据：腾讯元宝 Cookie（hy_user + hy_token），用于换 generalToken 解析视频流 */
-    static final String KEY_YB_CK = "yb_cookie";
-    /** YouTube Cookie：WebView 登录后自动抓取（含 HttpOnly），服务器 yt-dlp 带登录态解析 */
+    /** YouTube Cookie：WebView 登录后自动抓取（含 HttpOnly），仅在手机端保存 */
     static final String KEY_YT_COOKIE = "yt_cookie";
-    /** 自建服务器地址（可配置）：用户自填值 > 内置默认 > 本地/Gitee 回退 */
-    static final String KEY_DYP_SRV = "dyp_srv";
     /** 用户点了「下个版本再提醒」：记下跳过的版本号，该版本及以下不再弹窗 */
     static final String KEY_SKIP_VER = "skip_ver";
     /** 强制更新：version.json 里带 "force":1 或 "min_version"，低于 min_version 必须更新 */
     static final String KEY_FORCE_MIN = "force_min_ver";
     /** 用户已同意免责声明（不同意无法使用） */
     static final String KEY_AGREE = "agree_declare_v1";
+    /** 历史页隐藏黑名单：用户「删除记录（不删文件）」后，这些路径不再显示 */
+    static final String KEY_HIST_HIDDEN = "hist_hidden";
     /** 分类下载路径（空 = 用默认 Download/DYParse/<分类>） */
     static final String KEY_DL_VIDEO = "dl_video";
     static final String KEY_DL_IMG   = "dl_img";
@@ -150,13 +175,6 @@ public class MainActivity extends Activity {
     static final String KEY_LIVE_MODE = "live_mode";
     /** 兼容旧版单一自定义路径 key */
     static final String KEY_DL_PATH  = "dl_path";
-    /** 内置服务器默认地址。
-     *  取值来自 SrvSecret.serverAddr()（字节异或混淆，防 strings 直接提取），
-     *  不再使用 SrvConfig 的明文注入 —— 明文会让 `strings classes.dex`
-     *  直接暴露服务器 IP，等于把加速层地址公开。
-     *  开源仓库里 SrvSecret 是空壳（返回 ""），所以开源版天然无内置服务器。 */
-    static final String DYP_SRV_DEFAULT = SrvSecret.serverAddr();
-
     /** 该 URL 是否属于 TikTok 域（含其 CDN） */
     static boolean isTikTokUrl(String url){
         if(url == null) return false;
@@ -169,22 +187,6 @@ public class MainActivity extends Activity {
     static boolean isXDomain(String url){
         return XParser.isXUrl(url)
             || (url != null && (url.contains("twimg.com") || url.contains("fxtwitter.com")));
-    }
-
-    /** 视频号凭据：读取元宝 Cookie（只存本机，不上传） */
-    String ybCookie(){
-        try{ return getSharedPreferences(SP, MODE_PRIVATE).getString(KEY_YB_CK, ""); }
-        catch(Throwable t){ return ""; }
-    }
-    void ybCookieSave(String v){
-        try{ getSharedPreferences(SP, MODE_PRIVATE).edit().putString(KEY_YB_CK, v == null ? "" : v.trim()).apply(); }
-        catch(Throwable t){}
-    }
-    String ybCkLabel(){
-        String c = ybCookie();
-        if(c.length() == 0) return "可选 · 不配置也能解析视频号（拿到元数据+封面）";
-        if(c.contains("hy_user") && c.contains("hy_token")) return "已保存 · 可选增强，不影响基本解析";
-        return "格式不对 · 需含 hy_user 与 hy_token";
     }
 
     /** 微信视频号分享链接：weixin.qq.com/sph/xxx */
@@ -250,6 +252,16 @@ public class MainActivity extends Activity {
         if(TxParser.isTxUrl(u)) return true;
         // 网易云音乐（走第三方 API，见 Music163Parser）
         if(Music163Parser.canHandle(u)) return true;
+        // 汽水音乐（走 BugPk-Api 第三方接口，见 QishuiParser）
+        if(QishuiParser.canHandle(u)) return true;
+        // QQ音乐（残像 API，见 QqMusicParser）
+        if(QqMusicParser.canHandle(u)) return true;
+        // 酷狗音乐（残像 API，见 KgMusicParser）
+        if(KgMusicParser.canHandle(u)) return true;
+        // 酷我音乐（残像 API，见 KwMusicParser）
+        if(KwMusicParser.canHandle(u)) return true;
+        // Apple Music（残像 API，见 AppleMusicParser）
+        if(AppleMusicParser.canHandle(u)) return true;
         // 聚合通道覆盖的平台（video-crack + 即梦/豆包官方接口，免 Key，本地直连）
         if(AggApi.mightHandle(u)) return true;
         return false;
@@ -263,12 +275,11 @@ public class MainActivity extends Activity {
     volatile boolean ytLoginMode = false;
     /** Instagram 登录模式（WebView 登录 → 抓 Cookie） */
     volatile boolean insLoginMode = false;
+    volatile boolean ttLiveRefetched = false;
     /** B 站登录模式（WebView 登录 → 抓 SESSDATA） */
     volatile boolean biliLoginMode = false;
     /** 抖音登录/探测模式（WebView 打开抖音 → 抓 UIFID_TEMP） */
     volatile boolean dyLoginMode = false;
-    /** 元宝（视频号凭据）登录模式：抓到 hy_user+hy_token 自动退出 */
-    volatile boolean ybLoginMode = false;
     /** 临时探测开关（非 null 时记录抖音请求头 Cookie） */
     String dyProbe = null;
     String dyCookieLast = "";   // 最近一次抓到的抖音完整 Cookie
@@ -284,11 +295,10 @@ public class MainActivity extends Activity {
     volatile boolean dyAutoRunning = false;
     Runnable dyAutoCallback = null;
     String biliCookieLast = "";  // 最近一次抓到的 B站 完整 Cookie
-    volatile boolean ytCkUploading = false;
     String ytCookieLast = "";   // 最近一次抓到的完整 Cookie（含 HttpOnly）
     String insCookieLast = "";  // 最近一次抓到的 IG 完整 Cookie
 
-    /** 设备唯一标识：上传 Cookie 时按 uid 归档 */
+    /** 兼容其他平台主页接口的本地标识 */
     static String ytUid(Context ctx){
         try{
             android.content.SharedPreferences p = ctx.getSharedPreferences(SP, android.content.Context.MODE_PRIVATE);
@@ -307,9 +317,19 @@ public class MainActivity extends Activity {
         try{
             if(url == null || !(url.contains("youtube.com") || url.contains("google.com")
                     || url.contains("accounts.google") || url.contains("youtubei"))) return;
-            if(headers == null) return;
+            if(headers == null){
+                DypLog.i("YT_CK_SKIP_NOHDR");
+                return;
+            }
             String ck = headers.get("Cookie");
-            if(ck == null) return;
+            if(ck == null){
+                // 该请求没带 Cookie 头（如静态资源），只在关键域打一条避免刷屏
+                if(url.contains("youtube.com/watch") || url.contains("youtubei")
+                        || url.contains("accounts.google")){
+                    DypLog.i("YT_CK_SKIP_NOCK");
+                }
+                return;
+            }
             String cm = null;
             try{ cm = CookieManager.getInstance().getCookie("https://www.youtube.com/"); }catch(Throwable t){}
             String full = ck;
@@ -325,21 +345,39 @@ public class MainActivity extends Activity {
                 }
                 full = remain;
             }
-            // 登录成功判定：有 SAPISID + __Secure-* 之一
-            if(full.contains("SAPISID") && (full.contains("__Secure-3PAPISID")
-                    || full.contains("SID") || full.contains("LOGIN_INFO"))){
+            // 登录成功判定（2026-12-14 最终版）：必须含 httpOnly 登录标志
+            // __Secure-1PSID / __Secure-3PSID（这两个只在真登录后下发，访客永远没有）。
+            // 旧判据 SAPISID/SID/LOGIN_INFO 是 Google 通用会话，未登录访客也有。
+            // 注意：LOGIN_INFO 是登录表单 token，访客也有，不能作判据。
+            // 调试：请求头 Cookie 键名清单（确认 httpOnly 键是否真的进请求头）
+            StringBuilder dbgKeys = new StringBuilder();
+            for(String kv : full.split(";")){
+                int e2 = kv.indexOf('=');
+                if(e2 > 0){
+                    String k2 = kv.substring(0, e2).trim();
+                    if(k2.contains("PSID") || k2.contains("SID") || k2.contains("LOGIN")){
+                        if(dbgKeys.length() > 0) dbgKeys.append(',');
+                        dbgKeys.append(k2);
+                    }
+                }
+            }
+            DypLog.i("YT_CK_HDR_KEYS [" + dbgKeys + "]");
+            boolean hasLoginFlag = full.contains("__Secure-1PSID=") || full.contains("__Secure-3PSID=");
+            if(hasLoginFlag){
                 if(full.length() > ytCookieLast.length() || !full.equals(ytCookieLast)){
                     ytCookieLast = full;
                     getSharedPreferences(SP, MODE_PRIVATE).edit().putString(KEY_YT_COOKIE, full).apply();
                     saveYtCookieLocal(full);
-                    DypLog.i("YT_CK_GRAB len=" + full.length() + " head=" + full.substring(0, Math.min(60, full.length())));
-                    uploadYtCookie(full);
+                    DypLog.i("YT_LOGIN_LOCAL");
                     h.post(new Runnable(){ public void run(){
                         s("YouTube 登录成功！Cookie 已保存，解析时自动使用");
                         showHintToast("YouTube 登录成功");
                         stopYtLogin();
                     }});
                 }
+            } else {
+                // 访客会话：不保存、不提示成功（避免用户拿访客 Cookie 去解析/拉流失败）
+                DypLog.i("YT_CK_SKIP_GUEST len=" + full.length() + " 未检测到 __Secure-1PSID/3PSID/LOGIN_INFO");
             }
         }catch(Throwable t){ DypLog.i("YT_CK_GRAB_ERR " + t); }
     }
@@ -452,6 +490,8 @@ public class MainActivity extends Activity {
                         showDyCookieStatus();
                     } else if(w == 3){
                         clearDyProfileLogin();
+                        // 立即重建设置页：否则返回后仍显示旧的「已登录」文案
+                        try{ refreshSettingRows(); }catch(Throwable t2){}
                     }
                 }})
             .setNegativeButton("返回", null)
@@ -564,21 +604,58 @@ public class MainActivity extends Activity {
     void clearDyProfileLogin(){
         try{
             android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
-            String ck = cm.getCookie("https://www.douyin.com/");
-            if(ck != null){
-                for(String kv : ck.split(";")){
-                    String k = kv.trim();
-                    int e = k.indexOf('=');
-                    if(e > 0) k = k.substring(0, e);
-                    cm.setCookie("https://www.douyin.com/", k + "=; Max-Age=0; path=/");
-                    cm.setCookie("https://www.iesdouyin.com/", k + "=; Max-Age=0; path=/");
-                }
-                cm.flush();
+            // 抖音 Cookie 可能挂在多个 host / Domain=.douyin.com 变体上，
+            // 只删 www + ies 两个 host 会漏掉 m.douyin.com / douyin.com 裸域，
+            // 旧登录 cookie 留在 CookieManager 里 → 设置页仍显示「已登录」。
+            // 这里把抖音全部 host 形态 + Domain 变体 + 双删除语法（expires 过去时间 + Max-Age=0）
+            // 一起删，保证清干净。
+            String[] hosts = new String[]{
+                "https://www.douyin.com/",
+                "https://www.iesdouyin.com/",
+                "https://iesdouyin.com/",
+                "https://douyin.com/",
+                "https://m.douyin.com/",
+            };
+            java.util.Set<String> names = new java.util.HashSet<String>();
+            for(String host : hosts){
+                try{
+                    String ck = cm.getCookie(host);
+                    if(ck != null){
+                        for(String kv : ck.split(";")){
+                            String k = kv.trim();
+                            int e = k.indexOf('=');
+                            if(e > 0) names.add(k.substring(0, e).trim());
+                        }
+                    }
+                }catch(Throwable t){}
             }
+            String[] doms = new String[]{
+                "",                     // 无 Domain（宿主 cookie）
+                "; domain=.douyin.com",
+                "; domain=douyin.com",
+            };
+            for(String host : hosts){
+                for(String k : names){
+                    for(String dom : doms){
+                        try{
+                            String v = k + "=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT" + dom;
+                            cm.setCookie(host, v);
+                        }catch(Throwable t){}
+                    }
+                }
+            }
+            try{ cm.flush(); }catch(Throwable t){}
             // 本地文件也一起清掉，否则 dyEffectiveCookie 还会读出来继续用
             CookieStore.clear(this, CookieStore.PLATFORM_DY);
             dyCookieLast = "";
-            DiagLog.i(DiagLog.M_PARSE, "已清空抖音登录 Cookie（WebView + 本地文件）");
+            // 【内存标记复位】不清这三个，重新登录时会用旧状态污染判定：
+            //   dyCookieLoggedIn=true → checkDyCookie 不再自动抓/退
+            //   dyUifidGot=true        → 新会话的 UIFID_TEMP 不再保存
+            //   dyLastCkSnap=旧串       → checkDyCookie 认为 cookie 没变化直接跳过
+            dyCookieLoggedIn = false;
+            dyUifidGot = false;
+            dyLastCkSnap = null;
+            DiagLog.i(DiagLog.M_PARSE, "已清空抖音登录 Cookie（WebView + 本地文件 + 内存标记）");
             showHintToast("已清空抖音登录状态");
         }catch(Throwable t){
             DiagLog.e(DiagLog.M_PARSE, "清空抖音登录失败", t);
@@ -680,24 +757,30 @@ public class MainActivity extends Activity {
     }
 
     String dyEffectiveCookie(){
-        try{
-            String cm = CookieManager.getInstance().getCookie("https://www.douyin.com/");
-            if(cm != null && cm.length() > 0
-                    && (cm.indexOf("sessionid=") >= 0 || cm.indexOf("sid_tt=") >= 0)){
-                DypLog.i("DY_CK_SOURCE webview(live) len=" + cm.length());
-                return cm;
-            }
-        }catch(Throwable t){}
+        // 合并 WebView 与本地文件两处 Cookie（同名以 WebView 为准），避免任一处缺字段导致主页翻页不全
+        java.util.LinkedHashMap<String,String> map = new java.util.LinkedHashMap<String,String>();
         try{
             String local = CookieStore.header(this, CookieStore.PLATFORM_DY);
-            if(local != null && local.trim().length() > 0){
-                DypLog.i("DY_CK_SOURCE local(fallback) len=" + local.length());
-                return local;
+            if(local != null) for(String part : local.split(";")){
+                int eq = part.indexOf('=');
+                if(eq > 0) map.put(part.substring(0,eq).trim(), part.substring(eq+1).trim());
             }
         }catch(Throwable t){}
         try{
-            return CookieManager.getInstance().getCookie("https://www.douyin.com/");
-        }catch(Throwable t){ return null; }
+            String cm = CookieManager.getInstance().getCookie("https://www.douyin.com/");
+            if(cm != null) for(String part : cm.split(";")){
+                int eq = part.indexOf('=');
+                if(eq > 0) map.put(part.substring(0,eq).trim(), part.substring(eq+1).trim());
+            }
+        }catch(Throwable t){}
+        if(map.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder();
+        for(java.util.Map.Entry<String,String> e : map.entrySet()){
+            if(sb.length() > 0) sb.append("; ");
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        DypLog.i("DY_CK_SOURCE merged keys=" + map.size() + " len=" + sb.length());
+        return sb.toString();
     }
 
     /** App 启动时：把本地保存的抖音 Cookie 灌回 CookieManager（WebView 数据被清后仍能用） */
@@ -731,13 +814,34 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 设置页显示用：只认本地 CookieStore 文件（用户主动保存/登录落盘的）。
+     *  为什么不能复用 dyProfileCookiesLikelyLoggedIn：
+     *  它读的是 dyEffectiveCookie()（本地 + WebView CookieManager 合并），
+     *  而 WebView 里总有游客 cookie，甚至可能有删不掉的旧 sessionid 残留，
+     *  导致「清空后设置页仍显示已登录」。
+     *  这里只看本地文件，干净利落：文件有真 sessionid 才算登录。 */
+    boolean dyLocalLoggedIn(){
+        try{
+            String local = CookieStore.header(this, CookieStore.PLATFORM_DY);
+            if(local == null || local.length() < 8) return false;
+            String sid = cookieValueOf(local, "sessionid");
+            if(sid.length() == 0) sid = cookieValueOf(local, "sessionid_ss");
+            String sidTt = cookieValueOf(local, "sid_tt");
+            return sid.length() >= 8 || sidTt.length() >= 8;
+        }catch(Throwable t){ return false; }
+    }
+
     /** 粗略判断是否像登录状态：有 sessionid 之类的登录票据 */
     boolean dyProfileCookiesLikelyLoggedIn(){
         try{
             String ck = dyEffectiveCookie();
             if(ck == null) return false;
-            return ck.indexOf("sessionid") >= 0 || ck.indexOf("sid_tt") >= 0
-                    || ck.indexOf("uid_tt") >= 0;
+            // 只看字段名会误判：游客 cookie 也带 sessionid/sid_tt 占位键（空值）。
+            // 取实际值，长度 >= 8 才算登录。
+            String sid = cookieValueOf(ck, "sessionid");
+            if(sid.length() == 0) sid = cookieValueOf(ck, "sessionid_ss");
+            String sidTt = cookieValueOf(ck, "sid_tt");
+            return sid.length() >= 8 || sidTt.length() >= 8;
         }catch(Throwable t){ return false; }
     }
 
@@ -768,6 +872,8 @@ public class MainActivity extends Activity {
                 + "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36");
         }catch(Throwable t){}
         web.loadUrl("https://www.instagram.com/accounts/login/");
+        h.removeCallbacks(insLoginPoll);
+        h.postDelayed(insLoginPoll, 2000);
     }
 
     /** IG 登录顶栏：悬浮在 WebView 上方（保存状态 + 完成按钮） */
@@ -840,9 +946,37 @@ public class MainActivity extends Activity {
         }catch(Throwable t){}
     }
 
+
+    /** IG 登录轮询：每 2 秒查 CookieManager，抓到 sessionid 就保存并自动回解析页 */
+    final Runnable insLoginPoll = new Runnable(){ public void run(){
+        if(!insLoginMode) return;
+        try{
+            String cm = CookieManager.getInstance().getCookie("https://www.instagram.com/");
+            if(cm != null && cm.contains("sessionid=") && cm.contains("ds_user_id=")
+                    && !cm.equals(insCookieLast)){
+                insCookieLast = cm;
+                int n = CookieStore.save(MainActivity.this, CookieStore.PLATFORM_INS, cm);
+                DypLog.i("INS_CK_GRAB_POLL len=" + cm.length() + " saved=" + n);
+                s("Instagram 登录成功，Cookie 已保存（" + n + " 项）");
+                updateInsLoginBar();
+                h.postDelayed(new Runnable(){ public void run(){
+                    if(!insLoginMode) return;
+                    hideInsLoginBar();
+                    stopInsLogin();
+                    switchTab(0);
+                    buildSettingsPage();
+                    showHintToast("Instagram 登录完成，已回解析页");
+                }}, 1200);
+                return;
+            }
+        }catch(Throwable t){ DypLog.i("INS_POLL_ERR " + t); }
+        h.postDelayed(insLoginPoll, 2000);
+    }};
+
     /** 退出 Instagram 登录模式 */
     void stopInsLogin(){
         insLoginMode = false;
+        try{ h.removeCallbacks(insLoginPoll); }catch(Throwable t){}
         hideInsLoginBar();
         try{
             if(web != null && webReady){
@@ -1559,57 +1693,6 @@ public class MainActivity extends Activity {
         web.setVisibility(View.GONE);
     }
 
-    /** 上传 Cookie 到服务器（POST /api/yt/cookie，HMAC 鉴权） */
-    void uploadYtCookie(final String ck){
-        if(ytCkUploading || ck == null || ck.length() < 16) return;
-        ytCkUploading = true;
-        new Thread(new Runnable(){ public void run(){
-            HttpURLConnection c = null;
-            try{
-                String srv = effSrvS(MainActivity.this);
-                if(srv.length() == 0){ ytCkUploading = false; return; }
-                String body = "{\"uid\":\"" + ytUid(MainActivity.this) + "\",\"cookie\":\""
-                        + ck.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}";
-                java.net.URL u = new java.net.URL(srv + "/api/yt/cookie");
-                c = (HttpURLConnection) u.openConnection();
-                c.setRequestMethod("POST");
-                c.setDoOutput(true);
-                c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 12; Pixel 5) AppleWebKit/537.36");
-                // HMAC 鉴权（path=/api/yt/cookie）
-                try{
-                    String ts = String.valueOf(System.currentTimeMillis() / 1000);
-                    String nonce = java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-                    String path = "/api/yt/cookie";
-                    String msg = path + "\n" + ts + "\n" + nonce;
-                    String key = srvHmacKeyS(MainActivity.this);
-                    if(key.length() > 0){
-                        javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
-                        mac.init(new javax.crypto.spec.SecretKeySpec(key.getBytes("UTF-8"), "HmacSHA256"));
-                        byte[] raw = mac.doFinal(msg.getBytes("UTF-8"));
-                        StringBuilder sb = new StringBuilder();
-                        for(byte b : raw) sb.append(String.format("%02x", b));
-                        c.setRequestProperty("X-TS", ts);
-                        c.setRequestProperty("X-NONCE", nonce);
-                        c.setRequestProperty("X-SIGN", sb.toString());
-                    }
-                }catch(Throwable t){ DypLog.i("YT_CK_SIGN_ERR " + t); }
-                c.setConnectTimeout(15000);
-                c.setReadTimeout(15000);
-                java.io.OutputStream os = c.getOutputStream();
-                os.write(body.getBytes("UTF-8"));
-                os.close();
-                int code = c.getResponseCode();
-                DypLog.i("YT_CK_UPLOAD http=" + code);
-            }catch(Throwable t){ DypLog.i("YT_CK_UPLOAD_ERR " + t); }
-            finally{
-                try{ if(c != null) c.disconnect(); }catch(Throwable t){}
-                ytCkUploading = false;
-            }
-        }}).start();
-    }
-
-    /** YouTube 登录 WebView：加载 YouTube 首页让用户自己点「登录」（YouTube 域登录 Google 不拦） */
     /** X（Twitter）登录：WebView 加载 x.com 让用户自己登录，登录后自动抓 Cookie */
     void startXLogin(){
         switchTab(0);
@@ -1795,43 +1878,14 @@ public class MainActivity extends Activity {
         }catch(Throwable t){ return ""; }
     }
 
-    /** 读代理配置：仅一个开关——内置代理（= 服务器中转）。
-     *  开了=海外平台走服务器中转，关了=全部直连（用户自己挂的系统代理/TUN 自然生效，App 不干预）。 */
-    Proxy curProxy(){
-        return curProxyFor(null);
-    }
+    /** 全部直连：用户自己的网络/代理/TUN 自然生效，App 不套代理。 */
+    Proxy curProxy(){ return null; }
+    Proxy curProxyFor(String url){ return null; }
+    static Proxy staticProxy(Context ctx){ return null; }
+    static Proxy staticProxyFor(Context ctx, String url){ return null; }
 
-    /** 内置代理是否开启 */
-    static boolean builtinProxyOn(Context ctx){
-        try{
-            SharedPreferences p = ctx.getSharedPreferences(SP, MODE_PRIVATE);
-            return p.getBoolean(KEY_PROXY_ON, false);
-        }catch(Throwable t){ return false; }
-    }
-
-    Proxy curProxyFor(String url){
-        return null; // 不再往用户流量上套代理；内置中转由各解析器自己决定走不走
-    }
-
-    /** 静态版代理读取：内置代理（服务器中转）开关。 */
-    static Proxy staticProxy(Context ctx){
-        return staticProxyFor(ctx, null);
-    }
-
-    static Proxy staticProxyFor(Context ctx, String url){
-        return null; // 不再往用户流量上套代理
-    }
-
-    /** 静态版：按需套代理（内置服务器走 SrvClient pin + HMAC） */
     static HttpURLConnection openConn(Context ctx, String url) throws Exception{
-        Proxy px = staticProxyFor(ctx, url);
-        if(SrvClient.isBuiltin(url)){
-            HttpURLConnection c = SrvClient.open(url, px);
-            SrvClient.sign(c, url);
-            return c;
-        }
-        URL u = new URL(url);
-        return (HttpURLConnection)(px != null ? u.openConnection(px) : u.openConnection());
+        return (HttpURLConnection) new URL(url).openConnection();
     }
 
     /** 取 URL 的 host，用于日志定位（不做异常抛出） */
@@ -1887,19 +1941,9 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 统一入口：按需套代理打开连接（按「仅 TikTok」开关过滤）。
-     *  内置服务器 URL 走 SrvClient（TLS pin + HMAC 鉴权）。 */
+    /** 统一入口：直连打开连接。 */
     HttpURLConnection openConn(String url) throws Exception{
-        Proxy px = curProxyFor(url);
-        HttpURLConnection c;
-        if(SrvClient.isBuiltin(url)){
-            c = SrvClient.open(url, px);
-            SrvClient.sign(c, url);
-        } else {
-            URL u = new URL(url);
-            c = (HttpURLConnection)(px != null ? u.openConnection(px) : u.openConnection());
-        }
-        return c;
+        return (HttpURLConnection) new URL(url).openConnection();
     }
     static final int C_LIGHT_BG      = 0xFFF5F6F8;
     static final int C_LIGHT_SURFACE = 0xFFFFFFFF;
@@ -1977,6 +2021,8 @@ public class MainActivity extends Activity {
     android.widget.MediaController mc;
     volatile boolean shown=false;
     Handler h = new Handler(Looper.getMainLooper());
+    /** 存活实例：后台服务/无障碍服务静默派发解析任务用（不抢前台） */
+    static volatile MainActivity liveInst = null;
     volatile boolean webDone = false;
     volatile boolean storyBlocked = false;
     static final String HOOK_JS =
@@ -2009,22 +2055,40 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override protected void attachBaseContext(Context base){
+        // 全局字体大小：缩放 fontScale，布局和代码里的 sp 全部生效
+        super.attachBaseContext(UiPrefs.wrapFontScale(base));
+    }
+
     protected void onCreate(Bundle b){
         super.onCreate(b);
+        UiPrefs.init(this);
+        liveInst = this;
         savedState = b;
         // 日志系统：先初始化，后面所有失败信息才有地方落盘
         appBootAt = System.currentTimeMillis();
         DiagLog.init(this);
         AppInfo.init(this);
         installCrashHandler();
-        // 把本地保存的各平台 Cookie 灌回 WebView（不覆盖已有的实时 Cookie）
-        try{ restoreDyCookieToWebView(); }catch(Throwable t){}
-        // 把已保存的 BT tracker 线路同步给下载引擎
+// 把本地保存的各平台 Cookie 灌回 WebView（不覆盖已有的实时 Cookie）
+         try{ restoreDyCookieToWebView(); }catch(Throwable t){}
+         // 旧版「下载保存位置」全局根迁移到各平台独立目录
+         try{ migrateLegacyDlRoot(); }catch(Throwable t){}
+         // 把已保存的 BT tracker 线路同步给下载引擎
         try{ syncBtLine(); }catch(Throwable t){}
         DiagLog.i(DiagLog.M_APP, "=== App 启动 === " + AppInfo.versionLine() + " | " + AppInfo.deviceLine());
-        DypLog.i("SRV_DEBUG addr=[" + SrvSecret.serverAddr() + "] hmacLen=" + SrvSecret.hmacKey().length());
-        appLog("启动", "v" + versionName() + " (build " + curVersionCode() + ") 内置服务器=" + (SrvSecret.serverAddr().length() > 0 ? "ON" : "OFF"));
+        appLog("启动", "v" + versionName() + " (build " + curVersionCode() + ") 纯本地直连");
         setContentView(R.layout.activity_main);
+        // 悬浮球状态恢复：开关是开的但服务已死（上次退出时进程被杀），自动拉起悬浮球
+        h.postDelayed(new Runnable(){ public void run(){
+            try{
+                if(FloatWindowService.isOn(MainActivity.this)
+                        && FloatWindowService.inst == null
+                        && FloatWindowService.canDraw(MainActivity.this)){
+                    FloatWindowService.start(MainActivity.this);
+                }
+            }catch(Throwable t){}
+        }}, 1000);
         // 列表内容恢复：批量解析结果退出重进仍在（受「保留解析列表」开关控制）
         h.postDelayed(new Runnable(){ public void run(){
             loadBatchList();
@@ -2046,6 +2110,35 @@ public class MainActivity extends Activity {
         }
         input=(EditText)findViewById(R.id.input);
         btn=(TextView)findViewById(R.id.btn);
+        // 悬浮窗拉起：冷启动时处理剪贴板链接（热启动走 onNewIntent）
+        try{
+            android.content.Intent fit = getIntent();
+            if(fit != null){
+                final String[] fa = fit.getStringArrayExtra("float_urls");
+                final boolean fb = fit.getBooleanExtra("float_bg", false);
+                if(fa != null && fa.length > 0){
+                    h.postDelayed(new Runnable(){ public void run(){
+                        handleFloatUrls(fa, fb);
+                        if(fb){
+                            // 悬浮球冷启动静默解析：解析派发后把任务压回后台，
+                            // 用户当前应用（抖音等）保持前台无感
+                            h.postDelayed(new Runnable(){ public void run(){
+                                try{ moveTaskToBack(true); }catch(Throwable t){}
+                            }}, 1600);
+                        }
+                    }}, 900);
+                }
+            }
+        }catch(Throwable t){ DypLog.i("FLOAT_ONCREATE_ERR " + t); }
+        // 输入框右侧清空按钮：点击清空输入的链接
+        btnClearInput = (TextView)findViewById(R.id.btnClearInput);
+        if(btnClearInput != null){
+            btnClearInput.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
+                if(input != null) input.setText("");
+                input.requestFocus();
+                showHintToast("已清空输入");
+            }});
+        }
         // 解析页顶部「支持 N 个平台」文案：按 PLATFORM_LIST 动态生成，
         // 以后再加平台不用回来改布局（以前 xml 里写死 20 个，加了平台就对不上）。
         try{
@@ -2073,10 +2166,16 @@ public class MainActivity extends Activity {
         btnPlay=(TextView)findViewById(R.id.btnPlay);
         btnDl=(TextView)findViewById(R.id.btnDl);
         btnFull=(TextView)findViewById(R.id.btnFull);
+        btnGear=(TextView)findViewById(R.id.btnGear);
+        if(btnGear != null){
+            btnGear.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){ showGearDialog(); }});
+        }
         btnAudio=(TextView)findViewById(R.id.btnAudio);
         btnAudio.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){ extractAudio(); }});
         btnMusic=(TextView)findViewById(R.id.btnMusic);
         btnMusic.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){ downloadBgm(); }});
+        // 抖音评论按钮：动态创建（布局已满），默认隐藏，开关打开且解析出抖音单作品时显示
+        try{ setupDyCommentBtn(); }catch(Throwable t){ DypLog.i("DYCMT_BTN_SETUP_ERR " + t); }
         progressBox=(LinearLayout)findViewById(R.id.progressBox);
         // 开屏兜底：解析页进度框默认隐藏（只在真正下载/转码时由 progShow 打开）
         if(progressBox != null) progressBox.setVisibility(View.GONE);
@@ -2090,6 +2189,7 @@ public class MainActivity extends Activity {
         if(btnTheme != null){
             btnTheme.setText(themeButtonLabel());
             btnTheme.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
+                showUiThemeDialog(); if(true) return;
                 // 三态循环：自动 → 夜 → 日 → 自动
                 String m = themeMode();
                 String next = THEME_FOLLOW.equals(m) ? THEME_DARK
@@ -2215,17 +2315,6 @@ public class MainActivity extends Activity {
                 if(profileMode){
                     v.evaluateJavascript(PROFILE_HOOK_JS,null);
                 }
-                // YouTube 页面解析：注入 JS 等 <video> 标签出现后取 src（Shorts 页 video 有完整直链）
-                if(curUrl != null && YtParser.isYtUrl(curUrl) && !ytLoginMode && u != null && u.contains("youtube.com")){
-                    v.evaluateJavascript(
-                        "(function(){try{window.__ytProbeDone=0;window.__ytProbeInt=setInterval(function(){"
-                        +"if(window.__ytProbeDone)return;"
-                        +"var v=document.querySelector('video');if(!v||!v.src||v.src.indexOf('blob:')>=0||v.src.indexOf(window.__ytLastSrc||'')>=0)return;"
-                        +"window.__ytProbeDone=1;window.__ytLastSrc=v.src;clearInterval(window.__ytProbeInt);"
-                        +"var t='';try{t=document.title||'';}catch(e){}"
-                        +"window.DyBridge.onYtData(v.src+'@@YT@@'+'@@YT@@'+t+'@@YT@@'+'@@YT@@0@@YT@@');"
-                        +"},800);}catch(e){}})()", null);
-                }
             }
             public boolean shouldOverrideUrlLoading(WebView v,String u){
                 if(u==null) return false;
@@ -2260,19 +2349,6 @@ public class MainActivity extends Activity {
             public android.webkit.WebResourceResponse shouldInterceptRequest(WebView v, android.webkit.WebResourceRequest req){
                 try{
                     final String u = req.getUrl().toString();
-                    // 微信视频号：dump 所有 qq.com 请求，找数据接口
-                    if(u != null && u.contains("qq.com")){
-                        DypLog.i("SPH_REQ " + u);
-                    }
-                    // 视频号视频/封面直链：截到就存（封面是 jpg，视频需要登录态才有）
-                    if(u != null && u.contains("finder.video.qq.com")){
-                        DypLog.i("SPH_VIDEO_URL " + u);
-                        if(sphCoverUrl == null || sphCoverUrl.length() == 0) sphCoverUrl = u;
-                    }
-                    // 视频号数据接口：只记录，绝不自造响应（会破坏页面渲染）
-                    if(u != null && u.contains("/finder-preview/api/feed/get_feed_info")){
-                        DypLog.i("SPH_FEED_REQ " + u);
-                    }
                     // 抖音登录/探测模式：从请求头抓完整 Cookie（含 HttpOnly 的 UIFID_TEMP）
                     if(dyLoginMode && u != null && u.contains("douyin.com")){
                         try{
@@ -2299,6 +2375,25 @@ public class MainActivity extends Activity {
                     // YouTube 登录模式：抓请求头里的完整 Cookie（含 HttpOnly）
                     if(ytLoginMode && u != null){
                         try{ maybeGrabYtCookie(u, req.getRequestHeaders()); }catch(Throwable t2){}
+                    }
+                    if(insWebPending && u != null && u.contains(".mp4")){
+                        String clean = u.replaceAll("[?&]bytestart=\\d+", "")
+                                         .replaceAll("[?&]byteend=\\d+", "");
+                        boolean isAudio = u.contains("/m78/") || u.contains("audio");
+                        if(isAudio){
+                            if(insWebAudio.length() == 0){
+                                insWebAudio = clean;
+                                DypLog.i("INS_WEB_AUDIO");
+                            }
+                        } else {
+                            synchronized(insWebMp4s){
+                                if(!insWebMp4s.contains(clean)) insWebMp4s.add(clean);
+                            }
+                            if(insWebMp4.length() == 0){
+                                insWebMp4 = clean;
+                                DypLog.i("INS_WEB_MP4 " + u.substring(0, Math.min(160, u.length())));
+                            }
+                        }
                     }
                     // Instagram 登录模式：抓请求头里的完整 Cookie
                     if(insLoginMode && u != null){
@@ -2387,6 +2482,17 @@ if(isProfileList && !profileFetching){
                           profileFetching = true;
                           final String lu = u;
                           DypLog.i("PROFILE_LIST_HIT " + u.substring(0, Math.min(200, u.length())));
+                          // 记录 WebView 自己发出的真实 PC 主页请求（带 msToken/webid/verifyFp/fp 等风控参数），
+                          // 后续翻页以它为模板：这几个参数缺失正是第 2 页返回 {"status_code":0} 的关键
+                          if(u.indexOf("/aweme/v1/web/aweme/post/") >= 0
+                                  && u.indexOf("sec_user_id=") >= 0
+                                  && u.indexOf("msToken=") >= 0){
+                              dyWebReqUrl = u;
+                              DypLog.i("DYPROF_TPL_SAVED len=" + u.length()
+                                      + " cursor0=" + (u.indexOf("max_cursor=0") >= 0 ? 1 : 0)
+                                      + " hasFp=" + (u.indexOf("&fp=") >= 0 ? 1 : 0)
+                                      + " hasVerifyFp=" + (u.indexOf("verifyFp=") >= 0 ? 1 : 0));
+                          }
                           // 诊断：WebView 自己发的抖音主页请求，把 cursor 和是否有 msToken/uifid 打出来
                           if(u.indexOf("aweme/post") >= 0 || u.indexOf("/aweme/v1/web/aweme/post/") >= 0){
                               String ck2 = CookieManager.getInstance().getCookie("https://www.douyin.com/");
@@ -2418,10 +2524,17 @@ if(isProfileList && !profileFetching){
                                   // 抖音主页：交回 WebView 自己翻页（PROFILE_HOOK_JS 会 hook fetch/XHR + 自动滚动），
                                   // 这里不再重发请求——重发只会拿到第一页（a_bogus 签名含 cursor，匿名翻页被服务端掐掉）
                                   boolean isDy = lu.indexOf("/aweme/post/") >= 0 && lu.indexOf("kuaishou") < 0;
+                                  // 抖音主页：所有 aweme/post 响应都已经由 PROFILE_HOOK_JS 旁路收集，
+                                  // 这里一律不重发、也不启动签名翻页——因为此刻拿到的 URL 多半是
+                                  // iesdouyin 分享页或 m.douyin.com 移动版参数，用它签名翻第 2 页必被
+                                  // 服务端拒成 {"status_code":0}。
+                                  // 真正的翻页交给 WebView 自己滚动（PC 版页面会带全 msToken/fp/verifyFp），
+                                  // 以及 PC 模板就绪后的 45s 兜底 fetchAllDyProfilePages。
                                   if(isDy){
-                                      // 抖音主页：签名接口翻页（带 uifid + 登录 Cookie）
-                                      DypLog.i("DYPROF_USE_SIGNED 先用签名接口翻页");
-                                      fetchAllDyProfilePages(lu);
+                                      DypLog.i("DYPROF_COLLECT_ONLY 只收集不重发 src="
+                                          + (lu.indexOf("m.douyin.com/web/api") >= 0 ? "mobile"
+                                             : (lu.indexOf("douyin.com/aweme") >= 0 ? "pc" : "share")));
+                                      profileFetching = false;
                                   } else {
                                       String ck = CookieManager.getInstance().getCookie(lu);
                                       java.net.HttpURLConnection c = MainActivity.openConn(MainActivity.this, lu);
@@ -2531,12 +2644,6 @@ if(isProfileList && !profileFetching){
                         try{ grabXhsCookieFromManager(); }catch(Throwable t){}
                     }}, 800);
                 }
-                // 元宝登录模式：页面加载完刷新一下「完成登录」按钮的可用态
-                if(ybLoginMode && u != null && u.indexOf("yuanbao.tencent.com") >= 0){
-                    h.postDelayed(new Runnable(){ public void run(){
-                        try{ ybLoginBarRefresh(); }catch(Throwable t){}
-                    }}, 1200);
-                }
                 // 抖音主页登录模式：每页加载完就尝试把登录 Cookie 落到本地；抓到就自动退出回解析页
                 if(dyProfileLoginMode){
                     if(u != null && u.indexOf("douyin.com") >= 0){
@@ -2644,35 +2751,51 @@ if(isProfileList && !profileFetching){
                 if(ytLoginMode){
                     if(u != null && (u.contains("youtube.com") || u.contains("google.com"))){
                         v.evaluateJavascript(
-                            "(function(){try{var ck=document.cookie||'';var hasLogin=ck.indexOf('SAPISID')>=0||ck.indexOf('LOGIN_INFO')>=0;return ck.length+'|'+(hasLogin?1:0)+'|'+((window.ytInitialPlayerResponse||window.ytcfg)?1:0);}catch(e){return '0|0|0';}})()",
+                            // 真登录判定：只认账号级标志。__Secure-*PSID 是 httpOnly，
+                            // document.cookie 读不到，所以这里用「页面 DOM 里的账号元素」
+                            // —— 未登录访客页面没有 avatar 按钮（yt-spec-button-shape-next--avatar）
+                            "(function(){try{"
+                            + "var hasAvatar=!!document.querySelector('button#avatar-btn, ytd-topbar-menu-button-renderer, "
+                            + "[aria-label*=\"账号\"], #account-button, a[href^=\"/channel/\"]');"
+                            + "var html=document.documentElement.innerHTML||'';"
+                            + "var hasAcct=html.indexOf('accountHeader')>=0 || html.indexOf('\"SIGNED_IN\"')>=0;"
+                            + "return (hasAvatar||hasAcct)?'1':'0';"
+                            + "}catch(e){return '0';}})()",
                             new android.webkit.ValueCallback<String>(){ public void onReceiveValue(String r){
-                                DypLog.i("YT_LOGIN_PROBE "+r);
+                                DypLog.i("YT_LOGIN_PROBE");
                                 try{
-                                    String[] p=r.replace("\"","").split("\\|");
-                                    int len=Integer.parseInt(p[0]);
-                                    if(p[1].equals("1") || (len>80 && p[2].equals("1"))){
+                                    String sig = r == null ? "0" : r.replace("\"","").trim();
+                                    // 只有页面出现登录账号元素才算登录；访客页面一律不算
+                                    if("1".equals(sig)){
                                         final WebView vFinal = v;
                                         h.post(new Runnable(){ public void run(){
-                                            // 从 CookieManager + document.cookie 抓可见部分
-                                            final StringBuilder cm = new StringBuilder();
-                                            try{ cm.append(CookieManager.getInstance().getCookie("https://www.youtube.com/")); }catch(Throwable t){}
-                                            vFinal.evaluateJavascript("(function(){try{return document.cookie||'';}catch(e){return '';}})()",
-                                                new android.webkit.ValueCallback<String>(){ public void onReceiveValue(String dc){
-                                                    try{ dc=dc.replace("\"","").trim(); }catch(Throwable t){}
-                                                    String full = cm.toString() + (dc!=null&&dc.length()>0?("; "+dc):"");
-                                                    if(full.length()>=16){
-                                                        ytCookieLast=full;
-                                                        getSharedPreferences(SP, MODE_PRIVATE).edit().putString(KEY_YT_COOKIE, full).apply();
-                                                        saveYtCookieLocal(full);
-                                                        DypLog.i("YT_CK_GRAB len="+full.length()+" head="+full.substring(0,Math.min(60,full.length())));
-                                                        uploadYtCookie(full);
-                                                        s("YouTube 登录成功！Cookie 已保存，解析时自动使用");
-                                                        showHintToast("YouTube 登录成功");
-                                                    } else {
-                                                        s("检测到登录态，但 Cookie 读取失败，请再点一次登录");
-                                                    }
-                                                    stopYtLogin();
-                                                }});
+                                            // CookieManager.getCookie 返回完整网络层存储（含 httpOnly），
+                                            // 抖音 sessionid 同款机制已验证。页面出现账号元素时，
+                                            // 登录 Cookie 必已落盘，直接抓即可。
+                                            String live = "";
+                                            try{ live = CookieManager.getInstance().getCookie("https://www.youtube.com/"); }catch(Throwable t){}
+                                            final boolean hasPsid = live != null
+                                                    && (live.contains("__Secure-1PSID=") || live.contains("__Secure-3PSID="));
+                                            DypLog.i("YT_LOGIN_CM len=" + (live == null ? -1 : live.length())
+                                                    + " psid=" + (hasPsid ? 1 : 0));
+                                            if(hasPsid && live.length() >= 16){
+                                                ytCookieLast = live;
+                                                getSharedPreferences(SP, MODE_PRIVATE).edit().putString(KEY_YT_COOKIE, live).apply();
+                                                saveYtCookieLocal(live);
+                                                DypLog.i("YT_LOGIN_LOCAL");
+                                                s("YouTube 登录成功！Cookie 已保存，解析时自动使用");
+                                                showHintToast("YouTube 登录成功");
+                                                stopYtLogin();
+                                            } else {
+                                                // PSID 还没落盘（刚登录完 Cookie 异步写入）：
+                                                // 导航一次触发完整请求，onPageFinished 会再次 PROBE → 再抓
+                                                DypLog.i("YT_LOGIN_WAIT_CM PSID 未落盘，导航触发后重探");
+                                                try{
+                                                    vFinal.loadUrl("https://www.youtube.com/");
+                                                }catch(Throwable t2){
+                                                    vFinal.reload();
+                                                }
+                                            }
                                         }});
                                     }
                                 }catch(Throwable t){ DypLog.i("YT_LOGIN_PROBE_ERR "+t); }
@@ -2681,6 +2804,17 @@ if(isProfileList && !profileFetching){
                     return;
                 }
 // 页面级主页检测：短链跳转 / 用户自己改链都适用
+                 // 抖音主页：短链会先跳 iesdouyin 分享页再跳 www 主页，
+                 // 这里必须截住，否则会走 PROFILE_AUTO 的自动翻页（第2页必失败且触发风控）。
+                 if(isProfilePage(u) && !profileMode && !dyManualCollect
+                         && (u != null && (u.indexOf("douyin.com") >= 0))){
+                     final String mu = u;
+                     DypLog.i("PROFILE_AUTO_DY_MANUAL " + u.substring(0, Math.min(120, u.length())));
+                     h.post(new Runnable(){ public void run(){
+                         startDyManualCollect(mu);
+                     }});
+                     return;
+                 }
                  if(isProfilePage(u) && !profileMode){
                      // 签名翻页已出结果：拒绝页面再触发新一轮，避免覆盖
                      if(dyProfileRenderLocked){
@@ -2828,8 +2962,11 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
     }
 
     /** 四页签初始化：解析 / 列表 / 历史 / 设置 */
-    View pageParse, pageHistory, pageList, pageSettings;
-    LinearLayout historyWrap, listWrap, settingsWrap;
+     View pageParse, pageHistory, pageList, pageSettings;
+     LinearLayout historyWrap, listWrap, settingsWrap;
+     /** 赞助独立页：true = 正在显示，返回键先退回设置页 */
+     boolean donatePageShowing = false;
+     LinearLayout donateWrap;
     TextView historyEmpty, listHead, btnDlAll;
     /** 列表页「清空列表」按钮 */
     TextView btnClearList;
@@ -2946,17 +3083,18 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
         settingsWrap = (LinearLayout)findViewById(R.id.settingsWrap);
         // 用户主动点页签：先置 userTapTab，绕过启动保护窗口
         tabParse.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
-            userTapTab = true; switchTab(0); }});
+            userTapTab = true; if(System.currentTimeMillis() < bootGuardUntil) userTabDuringBoot = 0; switchTab(0); }});
         tabList.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
-            userTapTab = true; switchTab(1); }});
+            userTapTab = true; if(System.currentTimeMillis() < bootGuardUntil) userTabDuringBoot = 1; switchTab(1); }});
         tabDownload.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
-            userTapTab = true; switchTab(2); }});
+            userTapTab = true; if(System.currentTimeMillis() < bootGuardUntil) userTabDuringBoot = 2; switchTab(2); }});
         tabHistory.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
-            userTapTab = true; switchTab(3); }});
+            userTapTab = true; if(System.currentTimeMillis() < bootGuardUntil) userTabDuringBoot = 3; switchTab(3); }});
         tabSettings.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
-            userTapTab = true; switchTab(4); }});
+            userTapTab = true; if(System.currentTimeMillis() < bootGuardUntil) userTabDuringBoot = 4; switchTab(4); }});
         // 启动保护：先开 2 秒窗口，挡住所有程序触发的切页，
         // 窗口结束再强制落回解析页一次。
+        userTabDuringBoot = -1;
         bootGuardUntil = System.currentTimeMillis() + 2000L;
         switchTab(0);
         refreshHistory();
@@ -2964,9 +3102,15 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
         h.postDelayed(new Runnable(){ public void run(){
             try{
                 bootGuardUntil = 0L;
-                // 再确认一次：如果被别的逻辑切走了，这里拉回来
-                switchTab(0);
-                DypLog.i("BOOT_TAB_FORCE parse");
+                // 窗口期内用户已经手动点过页签 → 尊重用户选择，不拉回。
+                // （旧版这里无条件 switchTab(0)，导致「启动几秒后必回解析页」）
+                if(userTabDuringBoot >= 0){
+                    DypLog.i("BOOT_TAB_KEEP user picked idx=" + userTabDuringBoot);
+                } else {
+                    // 再确认一次：如果被别的逻辑切走了，这里拉回来
+                    switchTab(0);
+                    DypLog.i("BOOT_TAB_FORCE parse");
+                }
             }catch(Throwable t){}
         }}, 2100);
     }
@@ -2982,6 +3126,8 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
      *  窗口内只允许用户主动点击切页（userTapTab 置 true）。
      */
     volatile long bootGuardUntil = 0L;
+    /** 启动保护窗口内用户手动选择的页签（-1=没选过）；窗口结束的兜底拉回会尊重它 */
+    volatile int userTabDuringBoot = -1;
     /** true = 本次 switchTab 是用户点页签触发的，不受启动窗口限制 */
     volatile boolean userTapTab = false;
 
@@ -2992,10 +3138,12 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
             return;
         }
         userTapTab = false;
+        settingsOrCurrentTab = idx;
         try{
             boolean dark = isDarkMode();
             int textC = dark ? 0xFFE8EAF0 : 0xFF1A1C22;
             int hintC = dark ? 0xFF8A8F9C : 0xFF9AA0AC;
+            if(ytPreview != null){ if(idx == 0) ytPreview.resume(); else ytPreview.pause(); }
             pageParse.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
             pageList.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
             pageDownload.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
@@ -3013,7 +3161,7 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
                 if(idx != 0 && web != null && web.getVisibility() == View.VISIBLE){
                     boolean loginMode = dyProfileLoginMode || dyMobileLogin
                             || biliLoginMode || ytLoginMode || insLoginMode
-                            || xhsLoginMode || ybLoginMode;
+                            || xhsLoginMode;
                     if(!loginMode){
                         DypLog.i("TAB_HIDE_WEB idx=" + idx);
                         web.setVisibility(View.GONE);
@@ -3031,7 +3179,7 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
             TextView[] tabs = {tabParse, tabList, tabDownload, tabHistory, tabSettings};
             for(int i = 0; i < tabs.length; i++){
                 if(i == idx){
-                    tabs[i].setBackground(makeRoundRect(0x1AFE2C55, 0, 10));
+                    tabs[i].setBackground(makeRoundRect(UiPrefs.accentSoft(this, 0x1A), 0, 10));
                     tabs[i].setTextColor(textC);
                     tabs[i].setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
                 } else {
@@ -3041,6 +3189,11 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
                 }
             }
             if(idx == 3) refreshHistory();
+            // 自定义字体：切页后把新显示页面的文字刷一遍
+            try{
+                View root = findViewById(R.id.root);
+                if(root != null) UiPrefs.applyFontTree(this, root);
+            }catch(Throwable t){}
         }catch(Throwable t){ DypLog.i("TAB_ERR " + t); }
     }
 
@@ -3059,6 +3212,12 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
     }
     void setLiveMode(int v){
         getSharedPreferences(SP, MODE_PRIVATE).edit().putInt(KEY_LIVE_MODE, v).apply();
+    }
+    boolean liveBgmMuxOn(){
+        return getSharedPreferences(SP, MODE_PRIVATE).getBoolean("live_bgm_mux", false);
+    }
+    void setLiveBgmMux(boolean on){
+        getSharedPreferences(SP, MODE_PRIVATE).edit().putBoolean("live_bgm_mux", on).apply();
     }
     String liveModeLabel(){
         int m = liveMode();
@@ -3183,6 +3342,228 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
         }
         return out;
     }
+    /** 悬浮窗服务用的静态链接提取（无实例上下文，只做纯文本识别）。 */
+    static java.util.List<String> extractUrlsSt(String text){
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        if(text == null) return out;
+        String[] lines = text.split("[\\r\\n]+");
+        for(String line : lines){
+            String l = line == null ? "" : line.trim();
+            if(l.length() == 0) continue;
+            String u = extractUrlSt(l);
+            if(u == null || u.length() < 10){
+                java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("https?://[^\\s，,。、；;]+").matcher(l);
+                if(m.find()) u = m.group();
+            }
+            if(u != null && u.length() >= 10 && !out.contains(u)) out.add(u);
+        }
+        if(out.isEmpty()){
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("https?://[^\\s，,。、；;]+").matcher(text);
+            while(m.find()){
+                String u = m.group();
+                if(u.length() >= 10 && !out.contains(u)) out.add(u);
+            }
+        }
+        return out;
+    }
+
+    /** 悬浮窗服务用的静态单链接提取：覆盖抖音/快手/TikTok/X/YouTube/B站/小红书等主要短链。 */
+    static String extractUrlSt(String t){
+        if(t == null) return null;
+        String tl = t.trim().toLowerCase();
+        // 磁力
+        if(tl.startsWith("magnet:")) return t.trim();
+        java.util.regex.Matcher m;
+        // 抖音 / 快手（含无协议）
+        m = java.util.regex.Pattern.compile("https?://(?:v\\.douyin\\.com|www\\.douyin\\.com|www\\.iesdouyin\\.com|v\\.kuaishou\\.com|www\\.kuaishou\\.com)/[A-Za-z0-9_./?=&%#@:+-]*").matcher(t);
+        if(m.find()) return m.group();
+        m = java.util.regex.Pattern.compile("(?:v\\.douyin\\.com|www\\.iesdouyin\\.com|v\\.kuaishou\\.com)/[A-Za-z0-9_./?=&%#@:+-]+").matcher(t);
+        if(m.find()) return "https://" + m.group();
+        // TikTok（vm.tiktok.com / vt.tiktok.com / www.tiktok.com）
+        m = java.util.regex.Pattern.compile("https?://(?:vm\\.tiktok\\.com|vt\\.tiktok\\.com|www\\.tiktok\\.com)/[A-Za-z0-9_./?=&%#@:+-]*").matcher(t);
+        if(m.find()) return m.group();
+        // X / Twitter
+        m = java.util.regex.Pattern.compile("https?://(?:www\\.|mobile\\.)?(?:x\\.com|twitter\\.com)/[A-Za-z0-9_./?=&%#@:+-]*").matcher(t);
+        if(m.find()) return m.group();
+        // YouTube
+        m = java.util.regex.Pattern.compile("https?://(?:www\\.|m\\.)?(?:youtube\\.com|youtu\\.be)/[A-Za-z0-9_./?=&%#@:+-]*").matcher(t);
+        if(m.find()) return m.group();
+        // B站
+        m = java.util.regex.Pattern.compile("https?://(?:b23\\.tv|(?:www\\.|m\\.)?bilibili\\.com)/[A-Za-z0-9_./?=&%#@:+-]*").matcher(t);
+        if(m.find()) return m.group();
+        // Instagram
+        m = java.util.regex.Pattern.compile("https?://(?:www\\.)?instagram\\.com/[A-Za-z0-9_./?=&%#@:+-]*").matcher(t);
+        if(m.find()) return m.group();
+        // 小红书（xhslink.com / xiaohongshu.com）
+        m = java.util.regex.Pattern.compile("https?://(?:xhslink\\.com|www\\.xiaohongshu\\.com)/[A-Za-z0-9_./?=&%#@:+-]*").matcher(t);
+        if(m.find()) return m.group();
+        // 微信视频号（weixin.qq.com/sph）
+        m = java.util.regex.Pattern.compile("https?://(?:weixin\\.qq\\.com|mp\\.weixin\\.qq\\.com)/[A-Za-z0-9_./?=&%#@:+-]*").matcher(t);
+        if(m.find()) return m.group();
+        // 微博
+        m = java.util.regex.Pattern.compile("https?://(?:m\\.weibo\\.cn|weibo\\.com|video\\.weibo\\.com)/[A-Za-z0-9_./?=&%#@:+-]*").matcher(t);
+        if(m.find()) return m.group();
+        // 网易云
+        m = java.util.regex.Pattern.compile("https?://(?:music\\.163\\.com|y\\.music\\.163\\.com)/[A-Za-z0-9_./?=&%#@:+-]*").matcher(t);
+        if(m.find()) return m.group();
+        // 兜底任意 http 链接
+        m = java.util.regex.Pattern.compile("https?://[\\w./?=&%#@:+-]+").matcher(t);
+        if(m.find()) return m.group();
+        return null;
+    }
+
+    /** 悬浮窗服务传入剪贴板链接：singleTask 复用时走这里。 */
+    @Override protected void onNewIntent(android.content.Intent intent){
+        super.onNewIntent(intent);
+        try{
+            if(intent == null) return;
+            String[] arr = intent.getStringArrayExtra("float_urls");
+            if(arr == null || arr.length == 0) return;
+            // 悬浮窗桥接页派发（Bridge）带 float_bg=true：整条链静默，不切页签不抢前台
+            boolean bg = intent.getBooleanExtra("float_bg", false);
+            handleFloatUrls(arr, bg);
+        }catch(Throwable t){ DypLog.i("FLOAT_ONNEW_ERR " + t); }
+    }
+
+
+    /** 悬浮窗识别到剪贴板链接后：填输入框 → 自动解析（解析完自动下载由既有开关接管）。
+     *  @param silent true=后台静默（不切页签不抢前台）；false=切到解析页给用户看 */
+    void handleFloatUrls(String[] arr){
+        boolean silent = false;
+        try{
+            android.content.Intent ci = getIntent();
+            silent = ci != null && ci.getBooleanExtra("float_bg", false);
+        }catch(Throwable t){}
+        handleFloatUrls(arr, silent);
+    }
+    void handleFloatUrls(String[] arr, boolean silent){
+        // 后台静默派发（无障碍服务走 liveInst）：不强制切前台、不打扰用户
+        if(!silent){
+            try{ switchTab(0); }catch(Throwable t2){}
+        }
+        markFloatAutoDl();
+        // 静默路径且当前不可见（用户正刷抖音，App 被桥接页短暂顶起或本就后台）：
+        // 派发完成后把任务压回后台，焦点立即还给用户当前应用，真后台解析下载。
+        if(silent){
+            try{
+                boolean vis = false;
+                try{ vis = hasWindowFocus(); }catch(Throwable t){}
+                if(!vis){
+                    h.postDelayed(new Runnable(){ public void run(){
+                        try{ moveTaskToBack(true); }catch(Throwable t){}
+                    }}, 2200);
+                }
+            }catch(Throwable t){}
+        }
+        try{
+            if(arr == null || arr.length == 0) return;
+            java.util.List<String> urls = new java.util.ArrayList<String>();
+            for(String u : arr){
+                if(u != null && u.length() >= 10 && !urls.contains(u)) urls.add(u);
+            }
+            if(urls.isEmpty()) return;
+            DypLog.i("FLOAT_URLS n=" + urls.size());
+            // 悬浮窗模式：强行启用剪贴板总开关语义（解析必然要跑）
+            if(input == null) return;
+            if(urls.size() == 1){
+                String u = urls.get(0);
+                input.setText(u);
+                input.setSelection(u.length());
+                h.postDelayed(new Runnable(){ public void run(){
+                    DypLog.i("FLOAT_PARSE_ONE " + u.substring(0, Math.min(60, u.length())));
+                    parse();
+                }}, 300);
+            } else {
+                StringBuilder sb = new StringBuilder();
+                for(int i = 0; i < urls.size(); i++){
+                    if(i > 0) sb.append("\n");
+                    sb.append(urls.get(i));
+                }
+                input.setText(sb.toString());
+                input.setSelection(sb.length());
+                final java.util.List<String> go = new java.util.ArrayList<String>(urls);
+                h.postDelayed(new Runnable(){ public void run(){
+                    DypLog.i("FLOAT_PARSE_MULTI n=" + go.size());
+                    startBatchParse(go);
+                }}, 300);
+            }
+        }catch(Throwable t){ DypLog.i("FLOAT_HANDLE_ERR " + t); }
+    }
+
+    /** 悬浮窗静默下载窗口：解析完成后 10 分钟内强制自动下载（不弹任何选择框） */
+    volatile long floatDlUntil = 0L;
+
+    /** 悬浮窗触发的解析：标记静默下载窗口，并确保剪贴板/自动解析开关不妨碍本次解析。 */
+    void markFloatAutoDl(){
+        floatDlUntil = System.currentTimeMillis() + 10 * 60 * 1000L;
+        DypLog.i("FLOAT_AUTODL_WINDOW until=" + floatDlUntil);
+    }
+
+    /** 悬浮窗静默下载：跳过所有选择弹窗，直接入下载队列。
+     *  视频取当前直链（带音轨合成）；图集全量入队（实况自动走动图目录）。 */
+    void floatSilentDownload(){
+        try{
+            if(!ensureStoragePerm()){
+                showHintToast("需要存储权限才能保存文件，请在弹窗里点「允许」");
+                return;
+            }
+            boolean hasImgs = imgUrls != null && imgUrls.size() > 0;
+            String au = (curAudio != null && curAudio.startsWith("http")) ? curAudio : "";
+            if(!hasImgs && curPlay != null && curPlay.length() > 0){
+                // 视频：带音轨直接入队（音乐/音频同链路）
+                String url = curPlay;
+                String ext = "mp4";
+                if(url.indexOf("/api/yt/stream") >= 0 || YtParser.isYtUrl(curUrl)) ext = "mp4";
+                else if(isMusicPlatform() && !curIsMv){
+                    // 悬浮球静默下载：优先级已设置就按优先级取音质档
+                    int prioIdx = gearPreferIdx();
+                    if(prioIdx >= 0 && gearUrl(prioIdx).length() > 0) url = gearUrl(prioIdx);
+                    ext = extForGear(curGearIdx);
+                    enqueueDownloadWithAudio(url, "音频", ext, "音乐", "", "");
+                    showHintToast("悬浮窗：已加入下载（音乐）");
+                    return;
+                }
+                // 悬浮球静默下载：优先级已设置就按优先级取视频档
+                int prioIdx = gearPreferIdx();
+                if(prioIdx >= 0 && gearUrl(prioIdx).length() > 0){
+                    url = gearUrl(prioIdx);
+                    DypLog.i("FLOAT_DL_PRIO idx=" + prioIdx + " " + gearLabel(prioIdx));
+                }
+                if(YtParser.isYtUrl(curUrl) || YtParser.isRelay(url)){
+                    if(!enqueueYoutube(url, "视频", curId, curDesc)) return;
+                }else enqueueDownloadWithAudio(url, "视频", ext, "视频", "", au);
+                showHintToast("悬浮窗：已加入下载（视频）");
+                return;
+            }
+            if(hasImgs){
+                int n = imgUrls.size();
+                String nbBase = taskStableName(imgUrls.get(0), "图片", "", gs(curDesc));
+                int cnt = 0;
+                for(int i = 0; i < n; i++){
+                    String live = liveDirect(dynAt(i));
+                    String nb = (nbBase == null ? "" : nbBase);
+                    if(nb.length() > 0 && n > 1) nb = nb + "_" + (i + 1);
+                    if(live.length() > 0){
+                        downloadQueue.add(new DlTask(imgUrls.get(i), "实况" + (i + 1), "jpg", "动图", "", live, nb));
+                    } else {
+                        downloadQueue.add(new DlTask(imgUrls.get(i), "图" + (i + 1), "jpg", "图片", "", "", nb));
+                    }
+                    cnt++;
+                }
+                if(cnt > 0 && !dlRunning){ dlRunning = true; runDownloadQueue(); }
+                showHintToast("悬浮窗：已加入下载（图集 " + cnt + " 张）");
+                return;
+            }
+            showHintToast("悬浮窗：没有可下载的内容");
+        }catch(Throwable t){
+            DypLog.i("FLOAT_DL_ERR " + t);
+            showHintToast("悬浮窗自动下载失败，请打开 App 手动下载");
+        }
+    }
+
+
     // ===== 剪贴板设置 =====
     static final String KEY_CLIP_AUTO = "clip_auto";        // 识别剪贴板（总开关）
     static final String KEY_CLIP_START = "clip_auto_start"; // 识别后自动解析
@@ -3818,7 +4199,10 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
         maybeClearInput();
         if(autoFired) return;
         final boolean ap = autoPlayOn();
-        final boolean ad = autoDlOn();
+        // 悬浮窗静默模式：解析完强制自动下载（不碰用户全局开关，窗口期内有效）
+        final boolean adSilent = System.currentTimeMillis() < floatDlUntil;
+        final boolean ad = autoDlOn() || adSilent;
+        if(adSilent) DypLog.i("AUTO_DL_FLOAT 悬浮窗强制下载");
         if(!ap && !ad) return;
         autoFired = true;
         h.postDelayed(new Runnable(){ public void run(){
@@ -3829,7 +4213,11 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
                     // 主页列表模式没有单一目标，不自动下（避免批量误下几百个文件）
                     if(!profileMode && (hasImgs || hasVideo)){
                         DypLog.i("AUTO_DL 触发 图集=" + hasImgs + " 视频=" + hasVideo);
-                        doDownload();
+                        if(adSilent){
+                            floatSilentDownload();
+                        } else {
+                            doDownload();
+                        }
                     } else {
                         DypLog.i("AUTO_DL 跳过 profileMode=" + profileMode);
                     }
@@ -3956,7 +4344,7 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
         final int bgDlg = curDark ? 0xFF17191F : 0xFFFFFFFF;
         final int textDlg = curDark ? 0xFFE6E8EE : 0xFF1A1A1F;
         final int subDlg = curDark ? 0xFF9AA0AC : 0xFF6B6F7A;
-        final int accent = 0xFFFE2C55;
+        final int accent = UiPrefs.accentColor(this);
 
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
@@ -4102,11 +4490,10 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
     void showBackupMenu(){
         dypDlg()
             .setTitle("备份 / 恢复")
-            .setMessage("备份会把「所有平台 Cookie + 全部设置」打包到：\n"
-                + BackupMgr.BAK_DIR + "\n\n"
-                + "这个位置在公共 Download 目录，"
-                + "清数据、卸载重装都不会被删。\n"
-                + "重装后进这里点「恢复配置」选回那个 zip 就行。\n\n"
+            .setMessage("导出会把「所有平台 Cookie + 全部设置」打包成 zip，\n"
+                + "由你选择保存位置（系统文件选择器，任意目录）。\n\n"
+                + "重装后进这里点「导入配置」，用系统文件选择器\n"
+                + "选回那个 zip 恢复就行。\n\n"
                 + "当前登录状态：\n"
                 + "· 抖音 " + ckN(CookieStore.PLATFORM_DY) + " 项\n"
                 + "· B站 " + ckN(CookieStore.PLATFORM_BILI) + " 项\n"
@@ -4114,12 +4501,71 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
                 + "· Instagram " + ckN(CookieStore.PLATFORM_INS) + " 项\n"
                 + "· 小红书 " + ckN(CookieStore.PLATFORM_XHS) + " 项\n"
                 + "· X " + ckN(CookieStore.PLATFORM_X) + " 项")
-            .setPositiveButton("立即备份", new android.content.DialogInterface.OnClickListener(){
-                public void onClick(android.content.DialogInterface d, int w){ doBackup(); }})
-            .setNeutralButton("恢复配置", new android.content.DialogInterface.OnClickListener(){
-                public void onClick(android.content.DialogInterface d, int w){ showRestorePicker(); }})
+            .setPositiveButton("导出配置", new android.content.DialogInterface.OnClickListener(){
+                public void onClick(android.content.DialogInterface d, int w){ pickBakExport(); }})
+            .setNeutralButton("导入配置", new android.content.DialogInterface.OnClickListener(){
+                public void onClick(android.content.DialogInterface d, int w){ pickBakImport(); }})
             .setNegativeButton("关闭", null)
             .show();
+    }
+
+    /** SAF 导出：先打包到缓存，再 ACTION_CREATE_DOCUMENT 让用户选保存位置 */
+    void pickBakExport(){
+        try{
+            java.io.File cacheDir = getExternalCacheDir();
+            if(cacheDir == null) cacheDir = getCacheDir();
+            if(cacheDir == null){
+                showHintToast("缓存目录不可用");
+                return;
+            }
+            File tmp = new File(cacheDir, "dyparse_export.zip");
+            s("正在打包配置...");
+            new Thread(new Runnable(){ public void run(){
+                boolean ok = BackupMgr.backupTo(MainActivity.this, tmp);
+                h.post(new Runnable(){ public void run(){
+                    if(!ok){
+                        s("打包失败");
+                        showHintToast("打包失败，请稍后重试");
+                        return;
+                    }
+                    android.content.Intent it = new android.content.Intent(
+                            android.content.Intent.ACTION_CREATE_DOCUMENT);
+                    it.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+                    it.setType("application/zip");
+                    String ts = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",
+                            java.util.Locale.US).format(new java.util.Date());
+                    it.putExtra(android.content.Intent.EXTRA_TITLE, "DYParse-backup-" + ts + ".zip");
+                    try{ startActivityForResult(it, REQ_BAK_EXPORT); }
+                    catch(Throwable t){
+                        s("导出失败");
+                        showHintToast("系统文件选择器打不开");
+                    }
+                }});
+            }}).start();
+        }catch(Throwable t){
+            DypLog.i("BAK_EXPORT_ERR " + t);
+            showHintToast("导出失败");
+        }
+    }
+
+    /** SAF 导入：ACTION_OPEN_DOCUMENT 选 zip */
+    void pickBakImport(){
+        try{
+            android.content.Intent it = new android.content.Intent(
+                    android.content.Intent.ACTION_OPEN_DOCUMENT);
+            it.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+            it.setType("application/zip");
+            it.putExtra(android.content.Intent.EXTRA_MIME_TYPES, new String[]{
+                    "application/zip", "application/octet-stream", "*/*" });
+            try{ startActivityForResult(it, REQ_BAK_IMPORT); }
+            catch(Throwable t){
+                s("导入失败");
+                showHintToast("系统文件选择器打不开");
+            }
+        }catch(Throwable t){
+            DypLog.i("BAK_IMPORT_ERR " + t);
+            showHintToast("导入失败");
+        }
     }
 
     String ckN(String plat){
@@ -4238,10 +4684,164 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
             .show();
     }
 
+    // ================= SAF 备份导出 / 导入 =================
+
+    /** SAF 导出结果：把缓存里的 zip 写进用户选的位置 */
+    void onBakExportResult(android.net.Uri uri){
+        try{
+            java.io.File cacheDir = getExternalCacheDir();
+            if(cacheDir == null) cacheDir = getCacheDir();
+            File tmp = new File(cacheDir, "dyparse_export.zip");
+            if(!tmp.exists()){
+                s("导出失败：缓存文件丢失");
+                showHintToast("导出失败，请重试");
+                return;
+            }
+            java.io.OutputStream os = getContentResolver().openOutputStream(uri, "w");
+            if(os == null){
+                s("导出失败：无法打开目标位置");
+                showHintToast("导出失败");
+                return;
+            }
+            java.io.FileInputStream in = new java.io.FileInputStream(tmp);
+            byte[] buf = new byte[8192];
+            int n;
+            while((n = in.read(buf)) > 0) os.write(buf, 0, n);
+            in.close();
+            os.flush();
+            os.close();
+            try{ tmp.delete(); }catch(Throwable t){}
+            s("已导出到选择的位置");
+            showHintToast("备份已导出");
+            DypLog.i("BAK_EXPORT_SAVED " + uri);
+        }catch(Throwable t){
+            DypLog.i("BAK_EXPORT_SAVE_ERR " + t);
+            s("导出失败");
+            showHintToast("导出失败：" + t.getClass().getSimpleName());
+        }
+    }
+
+    /** SAF 导入结果：把选中的 zip 拷到缓存，再走确认恢复流程 */
+    void onBakImportResult(android.net.Uri uri){
+        try{
+            java.io.File cacheDir = getExternalCacheDir();
+            if(cacheDir == null) cacheDir = getCacheDir();
+            final File tmp = new File(cacheDir, "dyparse_import.zip");
+            java.io.InputStream in = getContentResolver().openInputStream(uri);
+            if(in == null){
+                s("导入失败：无法读取所选文件");
+                showHintToast("导入失败");
+                return;
+            }
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(tmp, false);
+            byte[] buf = new byte[8192];
+            int n;
+            while((n = in.read(buf)) > 0) fo.write(buf, 0, n);
+            fo.close();
+            in.close();
+            DypLog.i("BAK_IMPORT_COPIED " + tmp.length() + "B");
+            // 走与旧恢复一致的确认流程（会覆盖当前 Cookie/设置）
+            String displayName = "所选备份文件";
+            try{
+                android.database.Cursor c = getContentResolver().query(uri, null, null, null, null);
+                if(c != null){
+                    try{
+                        if(c.moveToFirst()){
+                            int i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                            if(i >= 0){
+                                String dn = c.getString(i);
+                                if(dn != null && dn.length() > 0) displayName = dn;
+                            }
+                        }
+                    }finally{ c.close(); }
+                }
+            }catch(Throwable t){}
+            final String fname = displayName;
+            dypDlg()
+                .setTitle("确认恢复")
+                .setMessage("将从这份备份恢复：\n" + fname + "\n\n"
+                    + "会覆盖当前的 Cookie 和设置项。\n"
+                    + "（下载好的视频/音频不受影响）\n\n"
+                    + "恢复后可能需要重启 App 才能全部生效。")
+                .setPositiveButton("恢复", new android.content.DialogInterface.OnClickListener(){
+                    public void onClick(android.content.DialogInterface d, int w){
+                        String r = BackupMgr.restore(MainActivity.this, tmp);
+                        if(r == null){
+                            showHintToast("恢复失败，文件可能损坏或不是备份文件");
+                            s("恢复失败");
+                        }else{
+                            showHintToast(r);
+                            s(r);
+                            buildSettingsPage();
+                            try{ restoreDyCookieToWebView(); }catch(Throwable t){}
+                            try{
+                                curRiskBlocked = false;
+                                riskRetryUrl = "";
+                                riskAutoRetry = 0;
+                                riskLastRetryMs = 0L;
+                            }catch(Throwable t){}
+                            dypDlg()
+                                .setTitle("恢复完成")
+                                .setMessage(r + "\n\n"
+                                    + "建议把 App 完全退出再打开一次，"
+                                    + "让 Cookie 和设置全部生效。")
+                                .setPositiveButton("知道了", null)
+                                .show();
+                        }
+                        try{ tmp.delete(); }catch(Throwable t){}
+                    }})
+                .setNegativeButton("取消", new android.content.DialogInterface.OnClickListener(){
+                    public void onClick(android.content.DialogInterface d, int w){
+                        try{ tmp.delete(); }catch(Throwable t){}
+                    }})
+                .show();
+        }catch(Throwable t){
+            DypLog.i("BAK_IMPORT_ERR2 " + t);
+            s("导入失败");
+            showHintToast("导入失败");
+        }
+    }
+
     void buildSettingsPage(){
         if(settingsWrap == null) return;
         settingsWrap.removeAllViews();
-
+        curSettingGroup = null;
+        try{
+            int[] pal = UiPrefs.palette(MainActivity.this);
+            LinearLayout brand = new LinearLayout(this);
+            brand.setOrientation(LinearLayout.HORIZONTAL);
+            brand.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            brand.setBackground(makeRoundRect(pal[2], pal[4], 18));
+            brand.setPadding(dp(16), dp(16), dp(16), dp(16));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+            blp.bottomMargin = dp(14);
+            brand.setLayoutParams(blp);
+            TextView heart = new TextView(this);
+            heart.setText("♥"); heart.setTextSize(20);
+            heart.setTextColor(0xFFFFFFFF);
+            heart.setGravity(android.view.Gravity.CENTER);
+            heart.setBackground(makeRoundRect(UiPrefs.accentColor(this), 0, 999));
+            heart.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+            brand.addView(heart);
+            LinearLayout bt = new LinearLayout(this);
+            bt.setOrientation(LinearLayout.VERTICAL);
+            bt.setPadding(dp(14), 0, 0, 0);
+            TextView bn = new TextView(this);
+            bn.setText("解析器 Pro"); bn.setTextSize(17);
+            bn.setTypeface(null, android.graphics.Typeface.BOLD);
+            bn.setTextColor(pal[5]);
+            TextView bs = new TextView(this);
+            bs.setText("v2.2.0 · 纯本地直连 · " + PLATFORM_LIST.length + " 平台");
+            bs.setTextSize(12); bs.setTextColor(pal[6]);
+            bt.addView(bn); bt.addView(bs);
+            brand.addView(bt);
+            settingsWrap.addView(brand);
+        }catch(Throwable t){}
+        addSettingSection("功能");
+        addSettingRow("音乐搜索", "搜歌试听下载 · 平台/API 可切换", new View.OnClickListener(){
+            public void onClick(View v){ showMusicSearchPage(); }});
         addSettingRow("批量解析", "一次粘贴多条链接，一行一个", new View.OnClickListener(){
             public void onClick(View v){ showBatchInputDialog(); }});
         addSettingRow("本地种子文件", "选择手机里的 .torrent 种子，直接开始下载",
@@ -4251,9 +4851,15 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
             "当前：" + btLineName(),
             new View.OnClickListener(){
                 public void onClick(View v){ showBtLineDialog(); }});
-        addSettingRow("备份 / 恢复", bakSubLabel(), new View.OnClickListener(){
-            public void onClick(View v){ showBackupMenu(); }});
-        addSettingRow("支持的平台", PLATFORM_LIST.length + " 个平台 · 点看完整清单", new View.OnClickListener(){
+         addSettingRow("备份 / 恢复", bakSubLabel(), new View.OnClickListener(){
+             public void onClick(View v){ showBackupMenu(); }});
+         addSettingRow("赞助支持", "请作者喝杯奶茶 · 收款码可放大可保存", new View.OnClickListener(){
+             public void onClick(View v){ showDonatePage(); }});
+         addSettingRow("大额流量卡", "缺流量的可以看看（作者恰饭）", new View.OnClickListener(){
+             public void onClick(View v){
+                 openUrl("https://hy.yunhaoka.com/#/pages/micro_store/index?agent_id=08292b75edbcc7c92210db56129c38e0");
+             }});
+         addSettingRow("支持的平台", PLATFORM_LIST.length + " 个平台 · 点看完整清单", new View.OnClickListener(){
             public void onClick(View v){ showPlatforms(); }});
         addSettingRow("更新日志", "每个版本改了什么", new View.OnClickListener(){
             public void onClick(View v){ showChangelog(); }});
@@ -4295,17 +4901,44 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
             }});
 
         addSettingSection("外观");
-        addSettingRow("主题", themeModeLabel(), new View.OnClickListener(){
-            public void onClick(View v){ showThemeDialog(); }});
+        addSettingRow("主题切换", UiPrefs.THEME_NAMES[UiPrefs.themeIndex(this)] + " · 紫毛玻璃/深海霓虹/樱花奶油/黑金", new View.OnClickListener(){
+            public void onClick(View v){ showUiThemeDialog(); }});
+        addSettingRow("字体大小", Math.round(UiPrefs.fontScale(this) * 100) + "%",
+            new View.OnClickListener(){
+                public void onClick(View v){ showFontSizeDialog(); }});
+        addSettingRow("自定义字体",
+            UiPrefs.fontName(this).length() > 0
+                ? UiPrefs.fontName(this) + " · 点按更换/恢复默认"
+                : "系统默认 · 点按导入 TTF/OTF 字体",
+            new View.OnClickListener(){
+                public void onClick(View v){ showFontMenu(); }});
+        addSettingRow("文件名去表情",
+            UiPrefs.stripEmoji(this)
+                ? "已开启 · 下载重命名时去掉 emoji 和 [微笑] 这类表情标记"
+                : "已关闭 · 文件名保留标题里的表情",
+            new View.OnClickListener(){
+                public void onClick(View v){
+                    UiPrefs.setStripEmoji(MainActivity.this, !UiPrefs.stripEmoji(MainActivity.this));
+                    buildSettingsPage();
+                }});
 
-        addSettingSection("代理");
-        addSettingRow("内置代理", "海外平台走服务器中转的开关", new View.OnClickListener(){
-            public void onClick(View v){ showProxyDialog(); }});
+        addSettingSection("音频与画质");
+        addSettingRow("画质/音质优先级", gearPriorityLabel(),
+            new View.OnClickListener(){
+                public void onClick(View v){ showGearPriorityDialog(); }});
+        addSettingRow("下载前选画质", dlPickGearOn()
+                ? "已开启 · 多档时先让你选清晰度"
+                : "已关闭 · 直接下当前播放档",
+            new View.OnClickListener(){
+                public void onClick(View v){ setDlPickGear(!dlPickGearOn()); buildSettingsPage(); }});
 
         addSettingSection("解析后动作");
         addSettingRow("解析后自动播放", autoPlayOn() ? "已开启 · 解析完直接进播放器" : "已关闭 · 解析完停在结果页",
             new View.OnClickListener(){
                 public void onClick(View v){ setAutoFlag(KEY_AUTO_PLAY, !autoPlayOn()); buildSettingsPage(); }});
+        // ===== 抖音评论（默认关，需用户手动开启）=====
+        addSettingRow("抖音评论", dyCommentLabel(), new View.OnClickListener(){
+            public void onClick(View v){ showDyCommentDialog(); }});
         addSettingRow("解析后自动下载", autoDlOn() ? "已开启 · 解析完直接开始下载" : "已关闭 · 需手动点下载",
             new View.OnClickListener(){
                 public void onClick(View v){ setAutoFlag(KEY_AUTO_DL, !autoDlOn()); buildSettingsPage(); }});
@@ -4327,7 +4960,26 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
                  : "已关闭 · 只填进输入框，需手动点解析",
              new View.OnClickListener(){
                  public void onClick(View v){ setClipAutoStart(!clipAutoStartOn()); buildSettingsPage(); }});
-
+         addSettingRow("悬浮球", FloatWindowService.isOn(this)
+                 ? "已显示 · 点击悬浮球可暂停/恢复"
+                 : "已隐藏 · 点按显示悬浮球",
+             new View.OnClickListener(){
+                 public void onClick(View v){
+                     if(FloatWindowService.isOn(MainActivity.this)){
+                         FloatWindowService.stop(MainActivity.this);
+                         showHintToast("悬浮球已隐藏");
+                     } else {
+                         if(!FloatWindowService.canDraw(MainActivity.this)){
+                             FloatWindowService.requestPerm(MainActivity.this);
+                             showHintToast("请允许「显示在其他应用上层」后重开");
+                             return;
+                         }
+                         if(FloatWindowService.start(MainActivity.this)){
+                             showHintToast("悬浮球已显示");
+                         }
+                     }
+                     h.postDelayed(new Runnable(){ public void run(){ buildSettingsPage(); }}, 600);
+                 }});
         addSettingSection("后台保活（下载不中断）");
         addSettingRow("电池优化白名单", PowerHelper.stateLabel(this),
             new View.OnClickListener(){
@@ -4345,8 +4997,9 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
         addSettingRow("同时下载数", dlConcurrency() + " 个任务 / 上限 " + DL_CONC_MAX
                 + " · 批量/全部/主页/合集共用", new View.OnClickListener(){
             public void onClick(View v){ showDlConcDialog(); }});
-        addSettingRow("单文件分片数", InnerDownloader.segCount(MainActivity.this)
-                + " 段 · 大文件多线程加速（4MB 以下不分片）", new View.OnClickListener(){
+        int segNow = InnerDownloader.segCount(MainActivity.this);
+        addSettingRow("单文件分片数", (segNow == 0 ? "自动" : (segNow + " 段"))
+                + " · 大文件多线程加速（4MB 以下不分片）", new View.OnClickListener(){
             public void onClick(View v){ showSegDialog(); }});
         addSettingSection("下载路径");
 LinearLayout stRow = addSettingRow("存储写入检测", storageStateLabel(), new View.OnClickListener(){
@@ -4359,28 +5012,21 @@ LinearLayout stRow = addSettingRow("存储写入检测", storageStateLabel(), ne
         }catch(Throwable t){}
         addSettingRow("各平台下载路径", dlPlatSummary(), new View.OnClickListener(){
             public void onClick(View v){ showDlPlatDialog(); }});
-        addSettingRow("下载保存位置", dlRootLabel(),
-            new View.OnClickListener(){
-            public void onClick(View v){ showDlRootDialog(); }});
         addSettingRow("修复媒体库", "相册里看不到已下载文件？点这里补录", new View.OnClickListener(){
             public void onClick(View v){ fixMediaLibrary(); }});
 
         addSettingSection("实况图导出");
         addSettingRow("导出方式", liveModeLabel() + " · 解析到实况图时按此格式下载", new View.OnClickListener(){
             public void onClick(View v){ showLiveModeDialog(); }});
-        addSettingSection("服务器");
-        addSettingRow("服务器地址", "自建服务器 / 内置服务器状态", new View.OnClickListener(){
-            public void onClick(View v){ showSettings(); }});
-        addSettingRow("机场流量", "点击查询剩余流量", new View.OnClickListener(){
+        addSettingRow("转 MP4 带背景音乐", (liveBgmMuxOn() ? "已开启" : "已关闭")
+                + " · 实况图转 MP4 时把 BGM 一起混进去", new View.OnClickListener(){
             public void onClick(View v){
-                loadAirInfo(new TextView(MainActivity.this));
+                setLiveBgmMux(!liveBgmMuxOn());
+                buildSettingsPage();
             }});
-        addSettingRow("YouTube 登录", "YouTube 风控时，登录后可解析更多视频", new View.OnClickListener(){
-            public void onClick(View v){ showYtLoginDialog(); }});
-
         addSettingSection("Cookie（本地保存）");
         addSettingRow("YouTube Cookie", curYtCkLabel(), new View.OnClickListener(){
-            public void onClick(View v){ showCookieDialog(CookieStore.PLATFORM_YT, "YouTube"); }});
+            public void onClick(View v){ showYtLoginMenu(); }});
         addSettingRow("X（Twitter）登录", xLoginSummary(), new View.OnClickListener(){
             public void onClick(View v){ showXLoginDialog(); }});
         addSettingRow("Instagram Cookie", curInsCkLabel(), new View.OnClickListener(){
@@ -4391,9 +5037,7 @@ addSettingRow("B站 Cookie", curBiliCkLabel(), new View.OnClickListener(){
             public void onClick(View v){ showXhsLoginMenu(); }});
          addSettingRow("抖音访客凭据", curDyUifidLabel(), new View.OnClickListener(){
              public void onClick(View v){ showDyUifidMenu(); }});
-        addSettingRow("视频号凭据（元宝）", ybCkLabel(), new View.OnClickListener(){
-            public void onClick(View v){ showYbMenu(); }});
-        addSettingRow("抖音主页登录", dyProfileCookiesLikelyLoggedIn()
+         addSettingRow("抖音主页登录", dyLocalLoggedIn()
                 ? "已登录 · 主页可解析全部作品"
                 : "未登录 · 主页最多 21 条，登录后拿全部", new View.OnClickListener(){
              public void onClick(View v){ showDyProfileLoginMenu(); }});
@@ -4512,25 +5156,12 @@ addSettingSection("平台支持");
     }
 
     // ================= 崩溃捕获 =================
+    // 真正的全局崩溃处理器已由 CrashGuard 在 Application.onCreate 装上（早于任何 Activity/Provider）。
+    // 这里保留薄封装：多调一次也无害，CrashGuard.install 有 installed 防重入。
 
-    static boolean crashHandlerInstalled = false;
-
-    /** 全局未捕获异常 → 写进崩溃日志，然后再交给系统默认处理（保证还能弹系统崩溃框） */
     void installCrashHandler(){
-        if(crashHandlerInstalled) return;
-        crashHandlerInstalled = true;
-        final Thread.UncaughtExceptionHandler prev =
-                Thread.getDefaultUncaughtExceptionHandler();
-        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler(){
-            public void uncaughtException(Thread th, Throwable ex){
-                try{
-                    DiagLog.crash(DiagLog.M_APP,
-                        "未捕获异常导致崩溃 | 线程=" + th.getName(), ex);
-                }catch(Throwable t){}
-                if(prev != null) prev.uncaughtException(th, ex);
-            }
-        });
-DypLog.i("CRASH_HANDLER_INSTALLED");
+        try{ CrashGuard.install(this); }catch(Throwable t){}
+        DypLog.i("CRASH_HANDLER_INSTALLED");
     }
 
     // ================= 存储权限 =================
@@ -4539,6 +5170,12 @@ DypLog.i("CRASH_HANDLER_INSTALLED");
     static final int REQ_TORRENT = 1002;
     /** 系统目录选择器（ACTION_OPEN_DOCUMENT_TREE） */
     static final int REQ_DIR_TREE = 1003;
+    /** 备份导出：ACTION_CREATE_DOCUMENT（SAF 选保存位置） */
+    static final int REQ_BAK_EXPORT = 1004;
+    /** 备份导入：ACTION_OPEN_DOCUMENT（SAF 选 zip 文件） */
+    static final int REQ_BAK_IMPORT = 1005;
+    /** 导入自定义字体（TTF/OTF） */
+    static final int REQ_FONT = 1006;
     /** 本次系统目录选择要写进哪个 prefs key（选完在 onActivityResult 里用） */
     volatile String pendingDirKey = null;
     /** 本次选择的默认值（用来判断「选的就是默认目录」→ 存空值） */
@@ -4550,6 +5187,17 @@ DypLog.i("CRASH_HANDLER_INSTALLED");
 
     /** 下载/保存前调用：没权限就申请，返回 false 表示已发起申请需等待 */
     boolean ensureStoragePerm(){
+        int sdk = android.os.Build.VERSION.SDK_INT;
+        // Android 11+（API 30+）：WRITE/READ 对公共目录已经无效，
+        // 真正决定「能否直写所选目录」的是「所有文件访问」特殊权限。
+        // 未开启时跳系统设置页申请（以前这里直接 return true，按钮点了没反应）。
+        if(sdk >= 30){
+            if(android.os.Environment.isExternalStorageManager()) return true;
+            DiagLog.w(DiagLog.M_PERM, "Android 11+ 缺少「所有文件访问」权限 | API=" + sdk
+                + " | 引导用户去系统设置开启");
+            showAllFilesPermDialog();
+            return false;
+        }
         if(AppInfo.hasStoragePerm(this)) return true;
 
         // 已被永久拒绝（Android 7 上系统不会再弹窗）→ 直接引导去设置页开
@@ -4578,6 +5226,42 @@ DypLog.i("CRASH_HANDLER_INSTALLED");
         return false;
     }
 
+    /** Android 11+ 「所有文件访问」权限的引导弹窗：说明后跳系统设置页开启 */
+    void showAllFilesPermDialog(){
+        curDark = isDarkMode();
+        StringBuilder m = new StringBuilder();
+        m.append("Android 11 及以上需要在系统里单独开启：\n\n");
+        m.append("「所有文件访问权限」\n\n");
+        m.append("开启后就能把文件保存到你选择的任意目录。\n\n");
+        m.append("步骤：\n");
+        m.append("1. 点下面「去开启」\n");
+        m.append("2. 在系统页找到本应用并打开开关\n");
+        m.append("3. 返回后重新点「申请权限」或重新下载\n\n");
+        m.append("如果列表里找不到本应用，请先点右上角菜单允许「显示系统应用」。");
+        dypDlg()
+            .setTitle("需要所有文件访问权限")
+            .setMessage(m.toString())
+            .setPositiveButton("去开启", new android.content.DialogInterface.OnClickListener(){
+                public void onClick(android.content.DialogInterface d, int w){
+                    try{
+                        android.content.Intent it = new android.content.Intent(
+                                android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                        it.setData(android.net.Uri.parse("package:" + getPackageName()));
+                        startActivity(it);
+                    }catch(Throwable t){
+                        // 部分 ROM 不支持定向跳转，退回总开关页
+                        try{
+                            startActivity(new android.content.Intent(
+                                    android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                        }catch(Throwable t2){
+                            showHintToast("无法打开设置，请到 系统设置 → 应用管理 → DY解析器 手动开启");
+                        }
+                    }
+                }
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
     /** 权限被永久拒绝时的引导弹窗：教用户去系统设置里手动开启 */
     void showPermSettingsDialog(){
         StringBuilder m = new StringBuilder();
@@ -4897,6 +5581,420 @@ DypLog.i("CRASH_HANDLER_INSTALLED");
             : android.app.AlertDialog.THEME_DEVICE_DEFAULT_LIGHT);
     }
 
+    /** ===== 赞助支持独立页 =====
+     *  布局：顶部标题 + 说明 → 支付宝/微信收款码并排（占满第一屏上半部分）→
+     *  每张码下方「放大查看 / 保存图片」两个按钮 → 下方预留「赞助名单」区域。
+     *  点码放大：全屏黑底大图，点一下关闭。
+     *  保存：先试公共 Download/DYParse/赞助码/，失败走 ScopedStore MediaStore 兜底。 */
+    /** 从 assets 读取收款码 */
+    android.graphics.Bitmap donateQr(String assetName){
+        java.io.InputStream in = null;
+        try{
+            in = getAssets().open(assetName);
+            android.graphics.BitmapFactory.Options opt = new android.graphics.BitmapFactory.Options();
+            opt.inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888;
+            return android.graphics.BitmapFactory.decodeStream(in, null, opt);
+        }catch(Throwable t){ return null; }
+        finally{
+            try{ if(in != null) in.close(); }catch(Throwable t){}
+        }
+    }
+
+    /** 赞助名单：微云共享链截取 html_content 字符串动态配置。
+     *  作者在微云编辑「赞助名单」笔记，App 进赞助页自动拉取。
+     *  网络失败/无内容时用缓存，无缓存用占位。 */
+    static final String DONATE_LIST_URL = "https://sharechain.qq.com/6b5dc71dfcfedf5033ee6945b9d90786";
+    static final String KEY_DONATE_LIST = "donate_list_text";
+    static final String KEY_DONATE_LIST_TS = "donate_list_ts";
+
+    /** 名单正文：缓存优先，无缓存占位（不带「── 赞助名单 ──」标题行） */
+    String donateListBody(){
+        String cache = getSharedPreferences(SP, MODE_PRIVATE).getString(KEY_DONATE_LIST, "");
+        if(cache != null && cache.length() > 0) return cache;
+        return "暂无人赞助，期待第一个名字。";
+    }
+
+    /** 后台刷新：拉共享链 -> 截 html_content -> 去标签反转义 -> 更新 UI 与缓存 */
+    void refreshDonateList(final TextView noteTitle, final TextView note){
+        new Thread(new Runnable(){ public void run(){
+            final String txt = fetchDonateList();
+            if(txt == null || txt.length() == 0) return;
+            getSharedPreferences(SP, MODE_PRIVATE).edit()
+                .putString(KEY_DONATE_LIST, txt)
+                .putLong(KEY_DONATE_LIST_TS, System.currentTimeMillis())
+                .apply();
+            if(note != null){
+                h.post(new Runnable(){ public void run(){
+                    try{ note.setText(txt); }catch(Throwable t){}
+                }});
+            }
+        }}).start();
+    }
+
+    /** 拉共享链并截取名单文本；失败返回 null。
+     *  请求带 no-cache 头与时间戳参数：绕过微云 CDN 缓存，改完笔记尽快生效。 */
+    String fetchDonateList(){
+        try{
+            String bustUrl = DONATE_LIST_URL + (DONATE_LIST_URL.indexOf('?') >= 0 ? "&" : "?")
+                    + "_t=" + System.currentTimeMillis();
+            String html = httpGetText(bustUrl, 9000, 12000);
+            if(html == null || html.length() < 200){
+                DypLog.i("DONATE_LIST_HTTP_FAIL");
+                return null;
+            }
+            // 路径 A：移动页 note-content 正文（App 自己的 UA 走这里，页面无 html_content 字段）。
+            // 注意：必须用完整开标签 class="note-content" 定位，
+            // CSS 里还有 .note-content 类定义，裸搜会命中样式表导致名单变成 CSS 乱码。
+            int a = html.indexOf("class=\"note-content\"");
+            if(a >= 0){
+                int as = html.indexOf('>', a);
+                int ae = html.indexOf("</article>", as);
+                if(as >= 0 && ae > as){
+                    String body = html.substring(as + 1, ae);
+                    // 双保险：区间内若夹带 style/script 块先整体剔除
+                    body = body.replaceAll("(?is)<style[^>]*>.*?</style>", "")
+                               .replaceAll("(?is)<script[^>]*>.*?</script>", "");
+                    String t = body.replaceAll("<[^>]+>", "\n")
+                        .replaceAll("&nbsp;?", " ")
+                        .replaceAll("\\n{2,}", "\n").trim();
+                    if(t.length() > 0){
+                        DypLog.i("DONATE_LIST_OK note len=" + t.length());
+                        return t;
+                    }
+                }
+            }
+            // 路径 B：PC 页 syncData.html_content（桌面 UA / 回退）
+            int i = html.indexOf("html_content");
+            if(i < 0) return null;
+            // 值开头：键名冒号后的第一个引号（值是普通引号开头的 JSON 字符串）
+            int colon = html.indexOf(':', i);
+            if(colon < 0) return null;
+            int ob = html.indexOf('"', colon + 1);
+            if(ob < 0) return null;
+            int oe = -1;
+            boolean esc = false;
+            for(int j = ob + 1; j < html.length() - 1; j++){
+                char c = html.charAt(j);
+                if(c == '\\' && !esc){ esc = true; continue; }
+                if(c == '"' && !esc){ oe = j; break; }
+                esc = false;
+            }
+            if(oe < 0) return null;
+            String raw = html.substring(ob + 1, oe);
+            // 微云 JSON 是双层转义：第一轮解出 \\u003C 形式，第二轮转成字符
+            String t = unescJson(unescJson(raw));
+            t = t.replaceAll("<[^>]+>", "\n").replaceAll("\\n{2,}", "\n").trim();
+            if(t.length() == 0) return null;
+            DypLog.i("DONATE_LIST_OK len=" + t.length());
+            return t;
+        }catch(Throwable t){
+            DypLog.i("DONATE_LIST_ERR " + t);
+            return null;
+        }
+    }
+
+    /** JSON 字符串反转义：\\uXXXX 转字符、\\n \\r \\t 转控制符、\\" 转引号 */
+    static String unescJson(String s2){
+        if(s2 == null) return "";
+        StringBuilder b = new StringBuilder();
+        for(int k = 0; k < s2.length(); k++){
+            char c = s2.charAt(k);
+            if(c == '\\' && k + 1 < s2.length()){
+                char n = s2.charAt(k + 1);
+                if(n == 'u' && k + 5 < s2.length()){
+                    try{
+                        b.append((char) Integer.parseInt(s2.substring(k + 2, k + 6), 16));
+                        k += 5;
+                        continue;
+                    }catch(Throwable t){}
+                }
+                if(n == 'n'){ b.append('\n'); k++; continue; }
+                if(n == 'r'){ b.append('\r'); k++; continue; }
+                if(n == 't'){ b.append('\t'); k++; continue; }
+                if(n == '"' || n == '\\' || n == '/'){ b.append(n); k++; continue; }
+            }
+            b.append(c);
+        }
+        return b.toString();
+    }
+
+    void showDonatePage(){
+        curDark = isDarkMode();
+        final int bg      = curDark ? C_DARK_BG      : C_LIGHT_BG;
+        final int surface = curDark ? C_DARK_SURFACE : C_LIGHT_SURFACE;
+        final int alt     = curDark ? C_DARK_ALT     : C_LIGHT_ALT;
+        final int stroke  = curDark ? C_DARK_STROKE  : C_LIGHT_STROKE;
+        final int textC   = curDark ? C_DARK_TEXT    : C_LIGHT_TEXT;
+        final int subC    = curDark ? C_DARK_SUB     : C_LIGHT_SUB;
+        final int hintC   = curDark ? C_DARK_HINT    : C_LIGHT_HINT;
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(bg);
+        page.setPadding(dp(14), dp(10), dp(14), dp(10));
+
+        // 标题
+        TextView title = new TextView(this);
+        title.setText("赞助支持");
+        title.setTextSize(19);
+        title.setTextColor(textC);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        page.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText("如果这个软件帮到了你，可以请作者喝杯奶茶。\n点收款码可放大查看，也可保存到本地用微信 / 支付宝扫码。");
+        sub.setTextSize(13);
+        sub.setTextColor(subC);
+        sub.setLineSpacing(dp(3), 1f);
+        sub.setPadding(0, dp(6), 0, dp(10));
+        page.addView(sub);
+
+        // 两张收款码并排：各占一半宽度，白色背景保证扫码识别
+        LinearLayout qrRow = new LinearLayout(this);
+        qrRow.setOrientation(LinearLayout.HORIZONTAL);
+        qrRow.setGravity(android.view.Gravity.TOP);
+        int gap = dp(10);
+        int cellW = (getResources().getDisplayMetrics().widthPixels - dp(28) - gap) / 2;
+        int cellH = cellW + dp(64);   // 图 + 标签 + 按钮
+        LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(cellW, cellH);
+        cellLp.rightMargin = gap;
+
+        // ---- 支付宝 ----
+        LinearLayout cellAli = donateCell("支付宝", "扫一扫向作者转账", donateQr("donate_alipay.png"),
+                cellW, surface, stroke, textC, subC, hintC);
+        cellAli.setLayoutParams(cellLp);
+        qrRow.addView(cellAli);
+
+        // ---- 微信 ----
+        LinearLayout cellWx = donateCell("微信", "保存后到微信里扫一扫", donateQr("donate_wechat.png"),
+                cellW, surface, stroke, textC, subC, hintC);
+        cellWx.setLayoutParams(new LinearLayout.LayoutParams(cellW, cellH));
+        qrRow.addView(cellWx);
+
+        page.addView(qrRow);
+
+        // 底部赞助名单：优先读共享链缓存，后台刷新（无缓存显示占位）
+        // 名单正文：正常字号 + 主题正文字色，随刷新更新
+        final TextView note = new TextView(this);
+        note.setText(donateListBody());
+        note.setTextSize(15);
+        note.setTextColor(textC);
+        note.setLineSpacing(dp(3), 1f);
+        note.setGravity(android.view.Gravity.CENTER);
+        page.addView(note);
+
+        // 标题行：与「赞助支持」同级观感（加粗、正文字色），点标题手动刷新
+        final TextView noteTitle = new TextView(this);
+        noteTitle.setText("── 赞助名单 ──");
+        noteTitle.setTextSize(17);
+        noteTitle.setTextColor(textC);
+        noteTitle.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        noteTitle.setGravity(android.view.Gravity.CENTER);
+        noteTitle.setPadding(0, dp(24), 0, dp(6));
+        noteTitle.setClickable(true);
+        noteTitle.setFocusable(true);
+        noteTitle.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
+            s("正在刷新赞助名单…");
+            refreshDonateList(noteTitle, note);
+        }});
+        // 标题插到正文上面（正文已 addView，用 index 控制）
+        page.addView(noteTitle, page.indexOfChild(note));
+
+        // 进入页面先刷一次；页面常驻期间每 60 秒自动轮询（离开页自动停止）
+        refreshDonateList(noteTitle, note);
+        final Runnable[] poll = new Runnable[1];
+        poll[0] = new Runnable(){ public void run(){
+            if(!donatePageShowing || note.getWindowToken() == null) return;
+            refreshDonateList(noteTitle, note);
+            h.postDelayed(poll[0], 60000);
+        }};
+        h.postDelayed(poll[0], 60000);
+
+        // 挂到 root 容器末尾：独立页占满除标题栏外的全部区域（weight=1）
+        final android.view.ViewGroup rootVg = (android.view.ViewGroup) findViewById(R.id.root);
+        if(donateWrap != null) donateWrap.removeAllViews();
+        else donateWrap = new LinearLayout(this);
+        donateWrap.setOrientation(LinearLayout.VERTICAL);
+        donateWrap.addView(page, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        // 隐藏五页签 + 五个页面，只留赞助页
+        try{
+            tabParse.setVisibility(View.GONE);
+            tabList.setVisibility(View.GONE);
+            tabDownload.setVisibility(View.GONE);
+            tabHistory.setVisibility(View.GONE);
+            tabSettings.setVisibility(View.GONE);
+            pageParse.setVisibility(View.GONE);
+            pageList.setVisibility(View.GONE);
+            pageDownload.setVisibility(View.GONE);
+            pageHistory.setVisibility(View.GONE);
+            pageSettings.setVisibility(View.GONE);
+        }catch(Throwable t){}
+        if(rootVg != null) rootVg.addView(donateWrap, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        donatePageShowing = true;
+    }
+
+    /** 单个收款码单元格：白底码图 + 平台名 + 两个小按钮 */
+    LinearLayout donateCell(final String name, String tip, final android.graphics.Bitmap bm,
+            final int cellW, int surface, int stroke, final int textC, final int subC, final int hintC){
+        LinearLayout cell = new LinearLayout(this);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        cell.setPadding(dp(6), dp(6), dp(6), dp(6));
+        cell.setBackground(makeRoundRect(surface, stroke, 12));
+
+        // 码图：白色圆角卡片，点击放大
+        ImageView iv = new ImageView(this);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        if(bm != null) iv.setImageBitmap(bm);
+        else iv.setBackgroundColor(0xFFFFFFFF);
+        iv.setBackground(makeRoundRect(0xFFFFFFFF, stroke, 10));
+        iv.setClickable(true);
+        iv.setFocusable(true);
+        iv.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
+            showDonateFull(bm, name);
+        }});
+        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(cellW - dp(18), cellW - dp(18));
+        ivLp.topMargin = dp(2);
+        cell.addView(iv, ivLp);
+
+        // 平台名 + 说明
+        TextView nm = new TextView(this);
+        nm.setText(name);
+        nm.setTextSize(14);
+        nm.setTextColor(textC);
+        nm.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        nm.setPadding(0, dp(6), 0, 0);
+        cell.addView(nm);
+
+        TextView tp = new TextView(this);
+        tp.setText(tip);
+        tp.setTextSize(11);
+        tp.setTextColor(subC);
+        tp.setGravity(android.view.Gravity.CENTER);
+        cell.addView(tp);
+
+        // 按钮行：放大 / 保存
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(android.view.Gravity.CENTER);
+        btnRow.setPadding(0, dp(6), 0, 0);
+        btnRow.addView(donateBtn("放大", new View.OnClickListener(){ public void onClick(View v){
+            showDonateFull(bm, name);
+        }}));
+        TextView save = donateBtn("保存", new View.OnClickListener(){ public void onClick(View v){
+            saveDonateQr(bm, name);
+        }});
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        sLp.leftMargin = dp(8);
+        btnRow.addView(save, sLp);
+        cell.addView(btnRow);
+        return cell;
+    }
+
+    /** 小圆角按钮 */
+    TextView donateBtn(String label, View.OnClickListener l){
+        TextView b = new TextView(this);
+        b.setText(label);
+        b.setTextSize(12);
+        b.setTextColor(curDark ? C_DARK_TEXT : C_LIGHT_TEXT);
+        b.setPadding(dp(12), dp(5), dp(12), dp(5));
+        b.setBackground(makeRoundRect(curDark ? 0xFF2C3039 : 0xFFEFF1F5, curDark ? 0xFF3A3F4B : 0xFFDDE1E8, 8));
+        b.setClickable(true);
+        b.setFocusable(true);
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    /** 全屏放大：黑底大图，点一下关闭 */
+    void showDonateFull(final android.graphics.Bitmap bm, String name){
+        if(bm == null){ s("收款码加载失败"); return; }
+        final Dialog dlg = new Dialog(MainActivity.this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        android.widget.FrameLayout box = new android.widget.FrameLayout(MainActivity.this);
+        ImageView big = new ImageView(MainActivity.this);
+        big.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        big.setImageBitmap(bm);
+        box.addView(big, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        big.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){ dlg.dismiss(); }});
+        dlg.setContentView(box);
+        dlg.show();
+        s(name + "收款码已放大，点图关闭");
+    }
+
+    /** 保存收款码到本地：先写公共 Download/DYParse/赞助码/，失败走 MediaStore 兜底 */
+    void saveDonateQr(final android.graphics.Bitmap bm, final String name){
+        if(bm == null){ s("收款码加载失败，保存不了"); return; }
+        new Thread(new Runnable(){ public void run(){
+            File out = null;
+            boolean ok = false;
+            String path = "";
+            try{
+                String fname = "DYParse赞助码_" + name + ".png";
+                File dir = new File(android.os.Environment.getExternalStorageDirectory(),
+                        "Download/DYParse/赞助码");
+                if(dir.isDirectory() || dir.mkdirs()){
+                    out = new File(dir, fname);
+                    java.io.FileOutputStream fo = new java.io.FileOutputStream(out);
+                    bm.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, fo);
+                    fo.flush(); fo.close();
+                    ok = true;
+                    path = out.getAbsolutePath();
+                }
+            }catch(Throwable t){ out = null; }
+            if(!ok){
+                // MediaStore 兜底
+                try{
+                    File tmp = new File(getExternalCacheDir() != null
+                            ? getExternalCacheDir() : getCacheDir(), "donate_" + name + ".png");
+                    java.io.FileOutputStream fo = new java.io.FileOutputStream(tmp);
+                    bm.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, fo);
+                    fo.flush(); fo.close();
+                    android.net.Uri u = ScopedStore.saveToDownloads(MainActivity.this,
+                            tmp, "赞助码", "DYParse赞助码_" + name + ".png");
+                    try{ tmp.delete(); }catch(Throwable t2){}
+                    ok = (u != null);
+                    path = (u != null) ? u.toString() : "";
+                }catch(Throwable t2){}
+            }
+            final boolean done = ok;
+            final String p = path;
+            final File saved = out;
+            h.post(new Runnable(){ public void run(){
+                if(done){
+                    if(saved != null) scanMedia(saved);
+                    showHintToast("已保存：" + p);
+                }else{
+                    showHintToast("保存失败，请检查存储权限");
+                }
+            }});
+        }}).start();
+    }
+
+    /** 退出赞助页，回到设置页 */
+    void hideDonatePage(){
+        donatePageShowing = false;
+        try{
+            if(donateWrap != null){
+                donateWrap.removeAllViews();
+                final android.view.ViewGroup rootVg = (android.view.ViewGroup) findViewById(R.id.root);
+                if(rootVg != null) rootVg.removeView(donateWrap);
+                donateWrap = null;
+            }
+            // 恢复五页签可见（showDonatePage 里被 GONE 了，switchTab 只恢复页面不恢复页签）
+            tabParse.setVisibility(View.VISIBLE);
+            tabList.setVisibility(View.VISIBLE);
+            tabDownload.setVisibility(View.VISIBLE);
+            tabHistory.setVisibility(View.VISIBLE);
+            tabSettings.setVisibility(View.VISIBLE);
+            // 复用 switchTab 恢复页面可见性，回到设置页
+            switchTab(4);
+        }catch(Throwable t){}
+    }
+
     /** 设置页：YouTube Cookie 状态标签 */
     String curYtCkLabel(){
         int n = CookieStore.count(this, CookieStore.PLATFORM_YT);
@@ -4967,7 +6065,7 @@ DypLog.i("CRASH_HANDLER_INSTALLED");
         b.append("SESSDATA=xxxxxxxx\n\n");
         b.append("抖音主页解析全量需要 sessionid / sid_tt / uid_tt：\n");
         b.append("sessionid=xxxx\nsid_tt=xxxx\nuid_tt=xxxx\n\n");
-        b.append("服务器到期 / 关闭内置代理时，这些 cookie 仍然可用。");
+        b.append("这些 cookie 只存在本机。");
         dypDlg().setTitle("Cookie 存储位置").setMessage(b.toString())
             .setPositiveButton("知道了", null).create().show();
     }
@@ -4982,7 +6080,17 @@ DypLog.i("CRASH_HANDLER_INSTALLED");
             String ck = cm;
             if((ck == null || ck.length() == 0) && src != null) ck = src;
             if(ck == null || ck.length() == 0) return false;
-            if(!ck.contains("sessionid=") && !ck.contains("sid_tt=")) return false;
+            // 【登录判定收紧】不能只查字段名：游客页面也会下发 sessionid=/sid_tt= 占位键（空值或短值）。
+            // 必须取实际值，长度 >= 8 才算真登录；否则不保存、不自动退出登录页。
+            String sidLogin = cookieValueOf(ck, "sessionid");
+            if(sidLogin.length() == 0) sidLogin = cookieValueOf(ck, "sessionid_ss");
+            String sidTtLogin = cookieValueOf(ck, "sid_tt");
+            boolean dyRealLoggedIn = sidLogin.length() >= 8 || sidTtLogin.length() >= 8;
+            if(!dyRealLoggedIn){
+                DypLog.i("DY_CK_GRAB_SKIP 未登录(sessionid=" + sidLogin.length()
+                    + " sid_tt=" + sidTtLogin.length() + ") len=" + ck.length());
+                return false;
+            }
             if(ck.equals(dyCookieLast)) return false;
             dyCookieLast = ck;
 
@@ -5229,42 +6337,76 @@ DypLog.i("CRASH_HANDLER_INSTALLED");
         curDark = isDarkMode();
         int n = CookieStore.count(this, CookieStore.PLATFORM_INS);
         boolean ready = CookieStore.insReady(this);
-        StringBuilder tip = new StringBuilder();
-        if(n > 0){
-            tip.append("已保存 ").append(n).append(" 项")
-               .append(ready ? "（含 sessionid，可直接解析视频）" : "（缺 sessionid，解析不了视频）")
-               .append("\n\n");
-        }else{
-            tip.append("Instagram 不登录只能拿封面，视频流一律 403。\n\n");
-        }
-        tip.append("方式一：点「App 内登录」，在页面里登录你自己的 IG 账号，登录成功后 Cookie 会自动保存到手机本地（不上传服务器）。\n\n");
-        tip.append("方式二：点「手动填写」，粘贴 sessionid / csrftoken / ds_user_id。");
-
-        android.app.AlertDialog dlg = dypDlg()
+        String[] items = new String[]{
+            "App 内登录（自动抓 Cookie）",
+            "手动填写 Cookie",
+            n > 0 ? ("清空 Cookie（当前 " + n + " 项" + (ready ? "，含 sessionid" : "，缺 sessionid") + "）")
+                  : "清空 Cookie（无）"
+        };
+        dypDlg()
             .setTitle("Instagram 登录")
-            .setMessage(tip.toString())
-            .setPositiveButton("App 内登录", new android.content.DialogInterface.OnClickListener(){
+            .setItems(items, new android.content.DialogInterface.OnClickListener(){
                 public void onClick(android.content.DialogInterface d, int w){
-                    startInsLogin();
-                    s("已打开 Instagram 登录页，登录成功后自动保存 Cookie");
-                }})
-            .setNeutralButton("手动填写", new android.content.DialogInterface.OnClickListener(){
-                public void onClick(android.content.DialogInterface d, int w){
-                    showCookieDialog(CookieStore.PLATFORM_INS, "Instagram");
+                    if(w == 0){
+                        startInsLogin();
+                        s("已打开 Instagram 登录页，登录成功后自动保存 Cookie");
+                    } else if(w == 1){
+                        showCookieDialog(CookieStore.PLATFORM_INS, "Instagram");
+                    } else {
+                        CookieStore.clear(MainActivity.this, CookieStore.PLATFORM_INS);
+                        insCookieLast = "";
+                        try{
+                            CookieManager cm = CookieManager.getInstance();
+                            cm.setCookie("https://www.instagram.com/",
+                                "sessionid=; Max-Age=0; Path=/");
+                            cm.setCookie("https://www.instagram.com/",
+                                "ds_user_id=; Max-Age=0; Path=/");
+                            cm.flush();
+                        }catch(Throwable t){}
+                        showHintToast("Instagram Cookie 已清空，请重新登录");
+                        buildSettingsPage();
+                    }
                 }})
             .setNegativeButton("取消", null)
-            .create();
-        dlg.show();
+            .create().show();
     }
 
-    /** YouTube 登录弹窗：内嵌 WebView 登录 Google，自动抓 Cookie 上传服务器 */
+    /** YouTube 登录菜单：App 内登录 / 手动填写 Cookie / 清空（仿 B 站入口，登录能力不丢） */
+    void showYtLoginMenu(){
+        curDark = isDarkMode();
+        int n = CookieStore.count(this, CookieStore.PLATFORM_YT);
+        String[] items = {
+            "App 内登录（自动抓 Cookie）",
+            "手动填写 Cookie",
+            n > 0 ? ("清空 Cookie（当前 " + n + " 项）") : "清空 Cookie（无）"
+        };
+        dypDlg()
+            .setTitle("YouTube Cookie")
+            .setItems(items, new android.content.DialogInterface.OnClickListener(){
+                public void onClick(android.content.DialogInterface d, int w){
+                    if(w == 0) showYtLoginDialog();
+                    else if(w == 1) showCookieDialog(CookieStore.PLATFORM_YT, "YouTube");
+                    else {
+                        CookieStore.clear(MainActivity.this, CookieStore.PLATFORM_YT);
+                        try{
+                            getSharedPreferences(SP, MODE_PRIVATE).edit().putString(KEY_YT_COOKIE, "").apply();
+                        }catch(Throwable t){}
+                        showHintToast("YouTube Cookie 已清空");
+                        buildSettingsPage();
+                    }
+                }
+            })
+            .setNegativeButton("取消", null)
+            .create().show();
+    }
+
+    /** YouTube 登录弹窗：内嵌 WebView 登录 Google，登录信息保留在手机端 */
     void showYtLoginDialog(){
         curDark = isDarkMode();   // 同步主题，避免弹窗用了旧主题色
         final String local = ytCookieLocal();
         String tip = local.length() > 0
                 ? "已登录（Cookie " + local.length() + " 字符）。重新登录或清除登录态？"
-                : "YouTube 风控时，登录 Google 账号可解除限制。\n"
-                  + "登录后 Cookie 会发送到解析服务器（仅用于 YouTube 解析）。";
+                : "登录信息保留在手机端。YouTube 解析和播放使用手机网络。";
         android.app.AlertDialog dlg = dypDlg()
             .setTitle("YouTube 登录")
             .setMessage(tip)
@@ -5278,13 +6420,25 @@ DypLog.i("CRASH_HANDLER_INSTALLED");
     }
 
     /** 分组标题 */
+    LinearLayout curSettingGroup;
     void addSettingSection(String title){
+        int[] pal = UiPrefs.palette(MainActivity.this);
         TextView g = new TextView(this);
-        g.setText("── " + title + " ──");
+        g.setText(title);
         g.setTextSize(12);
-        g.setTextColor(curDark ? 0xFF8A8F9C : 0xFF9AA0AC);
-        g.setPadding(0, dp(14), 0, dp(6));
+        g.setTextColor(pal[6]);
+        g.setPadding(dp(4), dp(16), 0, dp(8));
         settingsWrap.addView(g);
+        curSettingGroup = new LinearLayout(this);
+        curSettingGroup.setOrientation(LinearLayout.VERTICAL);
+        curSettingGroup.setBackground(makeRoundRect(pal[2], pal[4], 18));
+        curSettingGroup.setPadding(dp(6), dp(6), dp(6), dp(6));
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT);
+        glp.bottomMargin = dp(4);
+        curSettingGroup.setLayoutParams(glp);
+        settingsWrap.addView(curSettingGroup);
     }
 
     /** 当前下载目录标签 */
@@ -5293,60 +6447,6 @@ DypLog.i("CRASH_HANDLER_INSTALLED");
         String v = getSharedPreferences(SP, MODE_PRIVATE).getString(key, "");
         if(v != null && v.length() > 0) return "当前：" + v;
         return "默认：Download/DYParse/" + cat;
-    }
-
-    /** 「下载保存位置」的副标题：显示当前实际路径 + 是不是自定义 */
-    String dlRootLabel(){
-        String def = new java.io.File(
-                android.os.Environment.getExternalStorageDirectory(),
-                "Download/DYParse").getAbsolutePath();
-        String cur = getSharedPreferences(SP, MODE_PRIVATE)
-                .getString(KEY_DL_PATH, "");
-        boolean custom = cur != null && cur.length() > 0;
-        String shown = custom ? cur : def;
-        return (custom ? "当前（自定义）：" : "当前（默认）：") + "\n" + shown;
-    }
-
-    /** 下载保存位置：先说明弹窗（含「恢复默认」），再进系统选择器。
-     *
-     *  为什么要有这一层：
-     *      系统选择器（SAF）只有「取消 / 确定」，没地方放「恢复默认」。
-     *      加这一层后：
-     *        · 用户能先看到自己现在存在哪
-     *        · 「恢复默认」有地方放了
-     */
-    void showDlRootDialog(){
-        curDark = isDarkMode();
-        final String def = new java.io.File(
-                android.os.Environment.getExternalStorageDirectory(),
-                "Download/DYParse").getAbsolutePath();
-        String cur = getSharedPreferences(SP, MODE_PRIVATE)
-                .getString(KEY_DL_PATH, "");
-        final boolean custom = cur != null && cur.length() > 0;
-        String shown = custom ? cur : def;
-
-        dypDlg()
-            .setTitle("下载保存位置")
-            .setMessage((custom ? "当前（自定义）：\n" : "当前（默认）：\n") + shown
-                    + "\n\n默认位置：\n" + def
-                    + "\n\n所有平台的文件都会放进这个文件夹，"
-                    + "里面再按「平台 / 视频·图片·动图·音频·合集」自动分子目录。")
-            .setPositiveButton("选择文件夹", new android.content.DialogInterface.OnClickListener(){
-                public void onClick(android.content.DialogInterface dd, int w){
-                    pickDirWithSystem(KEY_DL_PATH, def, "选择下载保存位置");
-                }
-            })
-            .setNeutralButton("恢复默认", new android.content.DialogInterface.OnClickListener(){
-                public void onClick(android.content.DialogInterface dd, int w){
-                    getSharedPreferences(SP, MODE_PRIVATE).edit()
-                        .putString(KEY_DL_PATH, "").apply();
-                    DypLog.i("DIR_PICK root -> (恢复默认)");
-                    buildSettingsPage();
-                    showHintToast("已恢复默认：" + def);
-                }
-            })
-            .setNegativeButton("关闭", null)
-            .create().show();
     }
 
     /** 打开系统目录选择器（SAF）。
@@ -5533,7 +6633,7 @@ DypLog.i("CRASH_HANDLER_INSTALLED");
             TextView empty = new TextView(this);
             empty.setText("（这个目录下没有子目录）");
             empty.setTextSize(12);
-            empty.setTextColor(curDark ? 0xFF8A8F9C : 0xFF9AA0AC);
+            empty.setTextColor(UiPrefs.palette(MainActivity.this)[6]);
             empty.setPadding(0, dp(8), 0, dp(8));
             listBox.addView(empty);
         }
@@ -5541,7 +6641,7 @@ DypLog.i("CRASH_HANDLER_INSTALLED");
             TextView row = new TextView(this);
             row.setText("📁 " + d.getName());
             row.setTextSize(13);
-            row.setTextColor(curDark ? 0xFFE8EAF0 : 0xFF1A1C22);
+            row.setTextColor(UiPrefs.palette(MainActivity.this)[5]);
             row.setPadding(dp(6), dp(11), dp(6), dp(11));
             row.setOnClickListener(new View.OnClickListener(){
                 public void onClick(View v){
@@ -5672,7 +6772,7 @@ DypLog.i("CRASH_HANDLER_INSTALLED");
         int str = dark ? 0xFF3A3F4B : 0xFFD8DBE2;
         int txt = dark ? 0xFFE6E8EC : 0xFF1A1C22;
         int sub = dark ? 0xFF8A8F9C : 0xFF9AA0AC;
-        int accent = 0xFFFE2C55;
+        int accent = UiPrefs.accentColor(this);
         try{
             et.setBackground(makeRoundRect(bg, str, 10));
         }catch(Throwable t){}
@@ -5694,7 +6794,8 @@ DypLog.i("CRASH_HANDLER_INSTALLED");
         "抖音", "快手", "TikTok", "X（推特）", "YouTube", "Instagram",
         "B站", "小红书", "微信视频号", "微信公众号", "微博",
         "今日头条", "西瓜视频", "AcFun", "好看视频",
-        "最右", "皮皮虾", "皮皮搞笑", "微视", "豆包", "腾讯视频", "磁力下载"
+        "最右", "皮皮虾", "皮皮搞笑", "微视", "豆包", "腾讯视频", "网易云音乐",
+        "QQ音乐", "酷狗音乐", "酷我音乐", "汽水音乐", "Apple Music", "磁力下载"
     };
 
     /** 平台清单弹窗（跟随主题） */
@@ -5880,8 +6981,10 @@ String settingIcon(String title){
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(android.view.Gravity.CENTER_VERTICAL);
         row.setPadding(dp(12), dp(11), dp(12), dp(11));
-        row.setBackground(makeRoundRect(curDark ? 0xFF24272F : 0xFFFFFFFF,
-                curDark ? 0xFF333842 : 0xFFE1E4E9, 12));
+        int[] pal = UiPrefs.palette(MainActivity.this);
+        if(curSettingGroup == null){
+            row.setBackground(makeRoundRect(pal[2], pal[4], 18));
+        }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(8);
@@ -5892,8 +6995,8 @@ String settingIcon(String title){
         chip.setText(settingIcon(title));
         chip.setTextSize(16);
         chip.setGravity(android.view.Gravity.CENTER);
-        chip.setTextColor(curDark ? 0xFFE8EAF0 : 0xFF1A1C22);
-        chip.setBackground(makeRoundRect(curDark ? 0x2EFFFFFF : 0x12000000, 0, 13));
+        chip.setTextColor(pal[5]);
+        chip.setBackground(makeRoundRect(pal[3], 0, 13));
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(42), dp(42));
         clp.rightMargin = dp(12);
         chip.setLayoutParams(clp);
@@ -5909,18 +7012,33 @@ String settingIcon(String title){
         TextView t = new TextView(this);
         t.setText(title);
         t.setTextSize(15);
-        t.setTextColor(curDark ? 0xFFE8EAF0 : 0xFF1A1C22);
+        t.setTextColor(pal[5]);
         TextView s2 = new TextView(this);
         s2.setText(sub);
         s2.setTextSize(12);
-        s2.setTextColor(curDark ? 0xFF8A8F9C : 0xFF9AA0AC);
+        s2.setTextColor(pal[6]);
         s2.setPadding(0, dp(3), 0, 0);
         col.addView(t);
         col.addView(s2);
         row.addView(col);
 
         row.setOnClickListener(l);
-        settingsWrap.addView(row);
+        if(curSettingGroup != null){
+            if(curSettingGroup.getChildCount() > 0){
+                View div = new View(this);
+                div.setBackgroundColor(pal[4]);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
+                dlp.leftMargin = dp(60); dlp.rightMargin = dp(8);
+                div.setLayoutParams(dlp);
+                curSettingGroup.addView(div);
+            }
+            lp.bottomMargin = 0;
+            row.setLayoutParams(lp);
+            curSettingGroup.addView(row);
+        } else {
+            settingsWrap.addView(row);
+        }
         return row;
     }
     void refreshHistory(){
@@ -5930,9 +7048,29 @@ String settingIcon(String title){
             View v = historyWrap.getChildAt(i);
             if(v != historyEmpty) historyWrap.removeView(v);
         }
-        java.io.File root = new java.io.File(dlRootDir());
-        java.util.List<java.io.File> files = new java.util.ArrayList<java.io.File>();
-        collectFiles(root, files, 0);
+        // 历史页扫描范围：默认根 + 用户自定义过的平台目录
+        java.util.LinkedHashSet<String> hRoots = new java.util.LinkedHashSet<String>();
+        hRoots.add(defaultDlRoot());
+        try{
+            for(String p : DL_PLATS){
+                String k = "dl_dir_" + dlPlatKeyOf(p);
+                String v = getSharedPreferences(SP, MODE_PRIVATE).getString(k, "");
+                if(v != null && v.length() > 0) hRoots.add(v);
+            }
+        }catch(Throwable t){}
+java.util.List<java.io.File> files = new java.util.ArrayList<java.io.File>();
+         for(String r : hRoots){
+             collectFiles(new java.io.File(r), files, 0);
+         }
+         // 删除记录黑名单：被用户「只删记录」的文件不再显示
+         java.util.Set<String> hidden = histHiddenSet();
+         if(!hidden.isEmpty()){
+             java.util.List<java.io.File> keep = new java.util.ArrayList<java.io.File>();
+             for(java.io.File f : files){
+                 if(!hidden.contains(f.getAbsolutePath())) keep.add(f);
+             }
+             files = keep;
+         }
         if(files.isEmpty()){
             historyEmpty.setVisibility(View.VISIBLE);
             return;
@@ -5945,7 +7083,7 @@ String settingIcon(String title){
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(android.view.Gravity.CENTER_VERTICAL);
             row.setPadding(dp(12), dp(10), dp(12), dp(10));
-            row.setBackground(makeRoundRect(curDark ? 0xFF24272F : 0xFFFFFFFF, curDark ? 0xFF333842 : 0xFFE1E4E9, 12));
+            row.setBackground(makeRoundRect(UiPrefs.palette(MainActivity.this)[2], UiPrefs.palette(MainActivity.this)[4], 12));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             lp.bottomMargin = dp(8);
@@ -5959,7 +7097,7 @@ String settingIcon(String title){
             TextView name = new TextView(this);
             name.setText(f.getName());
             name.setTextSize(13);
-            name.setTextColor(curDark ? 0xFFE8EAF0 : 0xFF1A1C22);
+            name.setTextColor(UiPrefs.palette(MainActivity.this)[5]);
             name.setSingleLine(true);
             name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
             LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -5969,14 +7107,29 @@ String settingIcon(String title){
             meta.setText(fmt.format(new java.util.Date(f.lastModified()))
                     + "  " + InnerDownloader.sizeText(f.length()));
             meta.setTextSize(11);
-            meta.setTextColor(curDark ? 0xFF8A8F9C : 0xFF9AA0AC);
+            meta.setTextColor(UiPrefs.palette(MainActivity.this)[6]);
             meta.setPadding(dp(8), 0, 0, 0);
 
-            row.addView(name);
-            row.addView(meta);
-            row.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
+row.addView(name);
+             row.addView(meta);
+
+             // 删除按钮：弹确认框（勾选是否删除本地文件）
+             TextView btnDel = new TextView(this);
+             btnDel.setText("删除");
+             btnDel.setTextSize(12);
+             btnDel.setTextColor(UiPrefs.palette(MainActivity.this)[6]);
+             btnDel.setPadding(dp(12), dp(6), dp(4), dp(6));
+             btnDel.setGravity(android.view.Gravity.CENTER);
+             btnDel.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
+                 showHistDeleteDialog(f);
+             }});
+             row.addView(btnDel);
+
+             row.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
                 // 历史页点击：视频直接播，图片弹大图
                 String name = f.getName().toLowerCase();
+                // 默认退出纯音频模式：播过 MP3 后 miniAudioOnly 是 true，视频不绑 Surface 会没画面
+                miniAudioOnly = false;
                 if(name.endsWith(".mp4") || name.endsWith(".m4a")
                         || name.endsWith(".mkv") || name.endsWith(".avi")
                         || name.endsWith(".mov") || name.endsWith(".webm")
@@ -5997,17 +7150,29 @@ String settingIcon(String title){
                     img.setVisibility(View.GONE);
                     doPlay();
                     s("播放本地文件：" + f.getName());
-                } else if(name.endsWith(".mp3")){
-                    // MP3 用系统播放器
-                    try{
-                        android.net.Uri u = android.net.Uri.fromFile(f);
-                        Intent it = new Intent(Intent.ACTION_VIEW);
-                        it.setDataAndType(u, "audio/mpeg");
-                        it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        startActivity(it);
-                    }catch(Throwable t){
-                        showHintToast("无法打开：" + f.getAbsolutePath());
+                } else if(name.endsWith(".mp3") || name.endsWith(".m4a") || name.endsWith(".flac")
+                            || name.endsWith(".aac") || name.endsWith(".wav") || name.endsWith(".ogg")){
+                    // 音频：App 内置播放器播放（不跳系统应用），画面与控制条和视频完全同一套
+                    curPlay = "file://" + f.getAbsolutePath();
+                    curUrl = curPlay;
+                    curImgs = "";
+                    curId = f.getName();
+                    curAudio = "";
+                    miniAudioOnly = true;
+                    miniProxyKey = null;
+                    if(miniPlayer != null){
+                        try{ miniPlayer.release(); }catch(Throwable t2){}
+                        miniPlayer = null;
                     }
+                    switchTab(0);
+                    actions.setVisibility(View.VISIBLE);
+                    videoBox.setVisibility(View.VISIBLE);
+                    video.setVisibility(View.VISIBLE);
+                    if(miniTouch != null) miniTouch.setVisibility(View.VISIBLE);
+                    img.setVisibility(View.GONE);
+                    s("播放本地音频：" + f.getName());
+                    showHintToast("正在播放：" + f.getName());
+                    doPlay();
                 } else if(name.endsWith(".jpg") || name.endsWith(".png")){
                     // 图片：加载到图片区 + 切回解析页
                     curShowImg = f.getAbsolutePath();
@@ -6031,6 +7196,69 @@ String settingIcon(String title){
             }});
             historyWrap.addView(row);
         }
+    }
+
+    /** 历史页隐藏黑名单（用户「只删记录」的文件路径） */
+    java.util.Set<String> histHiddenSet(){
+        java.util.Set<String> s = new java.util.HashSet<String>();
+        try{
+            String raw = getSharedPreferences(SP, MODE_PRIVATE).getString(KEY_HIST_HIDDEN, "");
+            if(raw != null && raw.length() > 0){
+                for(String p : raw.split("\\|")){
+                    if(p != null && p.length() > 0) s.add(p);
+                }
+            }
+        }catch(Throwable t){}
+        return s;
+    }
+
+    /** 历史页删除确认：勾选「同时删除本地文件」则物理删除，否则只隐藏记录 */
+    void showHistDeleteDialog(final java.io.File f){
+        try{
+            final boolean[] delFile = new boolean[]{ false };
+            android.widget.LinearLayout wrap = new android.widget.LinearLayout(this);
+            wrap.setOrientation(android.widget.LinearLayout.VERTICAL);
+            wrap.setPadding(dp(18), dp(10), dp(18), dp(4));
+            TextView tv = new TextView(this);
+            tv.setText("是否删除该条记录？\n\n" + f.getName());
+            tv.setTextSize(13);
+            tv.setTextColor(UiPrefs.palette(MainActivity.this)[5]);
+            wrap.addView(tv);
+            android.widget.CheckBox cb = new android.widget.CheckBox(this);
+            cb.setText("同时删除本地文件");
+            cb.setTextSize(13);
+            cb.setTextColor(UiPrefs.palette(MainActivity.this)[5]);
+            cb.setPadding(0, dp(12), 0, 0);
+            wrap.addView(cb);
+            dypDlg()
+                .setTitle("删除记录")
+                .setView(wrap)
+                .setPositiveButton("删除", new android.content.DialogInterface.OnClickListener(){
+                    public void onClick(android.content.DialogInterface d, int w){
+                        if(cb.isChecked() && f != null && f.exists()){
+                            boolean ok = f.delete();
+                            DypLog.i("HIST_DEL_FILE ok=" + ok + " " + f.getAbsolutePath());
+                            if(!ok) showHintToast("文件删除失败，请检查权限");
+                        }
+                        // 无论是否删文件，都隐藏这条记录（文件已删则自然消失）
+                        try{
+                            java.util.Set<String> hs = histHiddenSet();
+                            hs.add(f.getAbsolutePath());
+                            StringBuilder sb = new StringBuilder();
+                            for(String p : hs){
+                                if(sb.length() > 0) sb.append('|');
+                                sb.append(p);
+                            }
+                            getSharedPreferences(SP, MODE_PRIVATE).edit()
+                                .putString(KEY_HIST_HIDDEN, sb.toString()).apply();
+                        }catch(Throwable t){ DypLog.i("HIST_HIDE_ERR " + t); }
+                        refreshHistory();
+                        showHintToast(cb.isChecked() ? "已删除记录和本地文件" : "已删除记录（文件保留）");
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .create().show();
+        }catch(Throwable t){ DypLog.i("HIST_DEL_DLG_ERR " + t); }
     }
 
     /** 递归收集下载目录里的文件（按时间倒序） */
@@ -6109,6 +7337,8 @@ String settingIcon(String title){
                 dyUrl = it != null ? it.getStringExtra("dyurl") : null;
                 dyNoUifid = it != null && it.getBooleanExtra("nouifid", false);
                 if(dyNoUifid) DypLog.i("DYPROF_DEBUG 强制不带 uifid");
+                debugAutoConfirm = it != null && it.getBooleanExtra("autoconfirm", false);
+                if(debugAutoConfirm) DypLog.i("DEBUG_AUTOCONFIRM on");
             }catch(Throwable t){}
             if(dyUrl != null && dyUrl.length() > 0){
                 startDyProbeUrl(dyUrl);
@@ -6133,12 +7363,25 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
     void o2(final String text, final String imgs, final String play, final String cover){
         h.post(new Runnable(){ public void run(){
             try{
-                curResult = text;
-                renderCards(text);
+                String t2 = appendGearCardsIfNeeded(text);
+                curResult = t2;
+                renderCards(t2);
                 DypLog.i("O2_CARDS textLen=" + (text == null ? -1 : text.length()));
                 if(cover != null && cover.length() > 0) curCover = cover;
                 if(play != null && play.length() > 0) curPlay = play;
                 if(imgs != null && imgs.length() > 0) curImgs = imgs;
+                // 画质/音质优先级自动取档（v2.1.9）：所有平台渲染前统一走一次
+                applyGearPriorityAuto();
+                // BGM 按钮：聚合/本地直连等 o2 路径统一按 curBgm 显示（v2.1.9）
+                if(btnMusic != null){
+                    boolean showBgm = (curBgm != null && curBgm.length() > 0
+                            || curOriginal != null && curOriginal.length() > 0)
+                            && isShortVideoPlatform(curUrl == null ? "" : curUrl);
+                    btnMusic.setVisibility(showBgm ? View.VISIBLE : View.GONE);
+                    if(showBgm) btnMusic.setText("BGM");
+                }
+                // 抖音「评论」按钮：开关打开 + 抖音单作品时显示
+                try{ syncDyCommentBtn(); }catch(Throwable t){}
                 showMediaNow();
             }catch(Throwable t){
                 DypLog.i("O2_ERR " + t);
@@ -6146,10 +7389,78 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
         }});
     }
 
-    /** 根据 curImgs / curPlay / curCover 直接切换图片或播放器 */
-    void showMediaNow(){
+    /** 统一补画质/音质/BGM 直链分卡：o2 汇合点调用（v2.1.8）。
+     *  文本里已有【画质直链·】/【背景音乐直链】分卡则原样返回；否则把 curGears
+     *  每档补一张卡，curBgm 补背景音乐直链卡。
+     *  这样本地直连、聚合 API、WebView 等所有路径只要灌了档位就有分卡。 */
+    String appendGearCardsIfNeeded(String text){
         try{
-            boolean hasImgs = false;
+            if(text == null) return text;
+            StringBuilder sb = new StringBuilder(text);
+            boolean hasGearCards = sb.indexOf("【画质直链·") >= 0 || sb.indexOf("【音质直链·") >= 0;
+            boolean hasBgmCards = sb.indexOf("【背景音乐直链】") >= 0 || sb.indexOf("【音轨直链】") >= 0;
+            boolean hasOrigCards = sb.indexOf("【原声直链】") >= 0;
+            boolean changed = false;
+            if(!hasGearCards && curGears.size() > 0){
+                boolean music = isMusicPlatform() && !curIsMv;
+                java.util.HashSet<String> seenU = new java.util.HashSet<String>();
+                java.util.HashSet<String> seenQ = new java.util.HashSet<String>();
+                int added = 0;
+                for(int i = 0; i < curGears.size(); i++){
+                    String u = gearUrl(i);
+                    if(u == null || u.length() == 0 || !seenU.add(u)) continue;
+                    String lb = gearLabel(i);
+                    if(lb.length() == 0) lb = gearNameLabel(curGears.get(i)[0]);
+                    if(lb.length() == 0) lb = "第 " + (i + 1) + " 档";
+                    // 有原画直链时，4K/8K 档是 WebM/AV1 原画变体，不重复列
+                    String uri0 = uriFromPlayUrl(curPlay == null ? "" : curPlay);
+                    if(uri0.length() == 0 && curGears.get(i).length > 8 && curGears.get(i)[8] != null){
+                        uri0 = uriFromPlayUrl(curGears.get(i)[8]);
+                    }
+                    if(uri0.length() > 0 && (lb.startsWith("4K") || lb.startsWith("8K"))) continue;
+                    if(lb.length() > 12){
+                        int spx = lb.indexOf(' ');
+                        if(spx > 0) lb = lb.substring(0, spx);
+                    }
+                    if(seenQ.add(lb)){
+                        sb.append("\n【").append(music ? "音质直链·" : "画质直链·")
+                          .append(lb).append("】").append(u);
+                        added++;
+                    }
+                }
+                if(added > 0) DypLog.i("GEAR_CARDS_ADDED n=" + added);
+                changed = added > 0;
+            }
+            if(!hasOrigCards && curOriginal != null && curOriginal.length() > 0
+                    && curOriginal.indexOf("http") >= 0){
+                sb.append("\n【原声直链】").append(curOriginal);
+                if(curOriginalTitle != null && curOriginalTitle.length() > 0){
+                    sb.append("\n【原声标题】").append(curOriginalTitle);
+                }
+                DypLog.i("ORIG_CARD_ADDED");
+                changed = true;
+            }
+            if(!hasBgmCards && curBgm != null && curBgm.length() > 0
+                    && curBgm.indexOf("http") >= 0){
+                sb.append("\n【背景音乐直链】").append(curBgm);
+                if(curBgmTitle != null && curBgmTitle.length() > 0){
+                    sb.append("\n【背景音乐标题】").append(curBgmTitle);
+                }
+                DypLog.i("BGM_CARD_ADDED");
+                changed = true;
+            }
+            return changed ? sb.toString() : text;
+        }catch(Throwable t){
+            return text;
+        }
+    }
+    /** 根据 curImgs / curPlay / curCover 直接切换图片或播放器 */
+void showMediaNow(){
+         try{
+             // 新结果展示：退出纯音频模式（视频/图集恢复画面层）
+             miniAudioOnly = false;
+             if(miniTouch != null) miniTouch.setVisibility(View.VISIBLE);
+             boolean hasImgs = false;
             if(curImgs != null && curImgs.length() > 0){
                 parseImgs();
                 hasImgs = imgUrls.size() > 0;
@@ -6268,7 +7579,7 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
                 TextView meta = new TextView(MainActivity.this);
                 meta.setText("等待…");
                 meta.setTextSize(11);
-                meta.setTextColor(curDark ? 0xFF8A8F9C : 0xFF9AA0AC);
+                meta.setTextColor(UiPrefs.palette(MainActivity.this)[6]);
                 meta.setPadding(dp(8), 0, 0, 0);
                 line.addView(meta);
                 // 每行一个「继续」按钮：任务没下完时用户可手动继续（持久化的未完成任务）
@@ -6422,7 +7733,7 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
         if(hasPath) msg += "\n\n本地位置：\n" + path;
         tvMsg.setText(msg);
         tvMsg.setTextSize(13);
-        tvMsg.setTextColor(curDark ? 0xFFE8EAF0 : 0xFF1A1C22);
+        tvMsg.setTextColor(UiPrefs.palette(MainActivity.this)[5]);
         box.addView(tvMsg);
 
         // 勾选框：☐ 默认不勾；点一下变 ☑
@@ -6435,7 +7746,7 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
         cb.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
             delFile[0] = !delFile[0];
             cb.setText((delFile[0] ? "☑" : "☐") + " 同时删除本地文件");
-            cb.setTextColor(delFile[0] ? 0xFFFE2C55
+            cb.setTextColor(delFile[0] ? UiPrefs.accentColor(MainActivity.this)
                     : (curDark ? 0xFF8A8F9C : 0xFF6B7280));
         }});
         box.addView(cb);
@@ -6719,6 +8030,8 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
     /** 合集视频列表：每项 [awemeId, 描述, 无水印地址, 封面] */
     final java.util.List<String[]> mixItems = new java.util.ArrayList<String[]>();
     String mixTitle = "", mixId = "";
+    /** 网易云列表来源名（歌手/歌单标题），showProfileList 文案用 */
+    volatile String m163ListSource = "";
 
     // ---- 主页 WebView 收集模式（抖音/快手/B站统一方案） ----
     volatile boolean profileMode = false;
@@ -6769,7 +8082,26 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
                     // 现在改回 WebView 优先：让抖音网页自己算签名、自己发请求，
                     // 我们旁路拦截完整数据。只有在 WebView 收不到东西时，
                     // 才退回签名翻页兜底。
-                    DypLog.i("PROFILE_WEB_FIRST 改为 WebView 优先收集");
+                    DypLog.i("PROFILE_DESKTOP_DIRECT 直接桌面版主页");
+                    try{
+                        setupWebView();
+                        // 实验：不用伪造的 Windows UA，用 WebView 默认 Android UA，
+                        // 让 navigator.platform / userAgentData 与 UA 自洽（否则页面 JS 生成的
+                        // browser_platform=Linux aarch64、browser_version=124 与 UA Chrome/120 矛盾，第 2 页被拒）
+                        // 【根因修复】必须给真实视口（与登录页同一套铺满布局）。
+                        // 之前这里是 1x1：页面 clientHeight 只有 1px，抖音虚拟列表
+                        // 判定「离底部还很远」，永远不请求下一页 —— 实测滚动高度卡在
+                        // 4731 后不再增长，WebView 侧 max_cursor 始终是 0，
+                        // 只能拿到首屏 20~22 条。
+                        web.setVisibility(View.VISIBLE);
+                        try{
+                            pageParse.setVisibility(View.GONE);
+                            web.setLayoutParams(new LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+                            web.bringToFront();
+                        }catch(Throwable t){}
+                        web.loadUrl("https://www.douyin.com/user/" + sec);
+                    }catch(Throwable t){}
                     // 页面已经在加载了，这里只负责「启动自动滚动 + 兜底计时」
                     h.postDelayed(new Runnable(){ public void run(){
                         if(!profileMode) return;
@@ -6780,16 +8112,21 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
                         if(!profileMode) return;
                         int have;
                         synchronized(profileCollected){ have = profileCollected.size(); }
-                        if(have >= 5){
-                            DypLog.i("PROFILE_WEB_OK WebView 已收集 " + have + " 条，无需签名兜底");
+                        // WebView 首屏只会给一页（虚拟列表在小视口下不再请求下一页），
+                        // 所以不能因为「已经收到几条」就跳过补全；只要拿到 PC 模板就继续翻页补全，
+                        // appendDyProfileItems 会按 aweme_id 去重，不会重复计数。
+                        boolean hasTpl = dyWebReqUrl != null && dyWebReqUrl.length() > 0;
+                        if(have >= 200 && !hasTpl){
+                            DypLog.i("PROFILE_WEB_ENOUGH WebView 已收集 " + have + " 条，跳过兜底");
                             return;
                         }
-                        DypLog.i("PROFILE_WEB_FEW WebView 只有 " + have + " 条，启动签名翻页兜底");
+                        DypLog.i("PROFILE_WEB_FEW WebView 收集 " + have + " 条 tpl=" + (hasTpl ? 1 : 0)
+                                + "，启动翻页补全");
                         new Thread(new Runnable(){ public void run(){
                             try{ fetchAllDyProfilePages(uu2); }
                             catch(Throwable t){ DypLog.i("PROFILE_KICK_ERR " + t); }
                         }}).start();
-                    }}, 12000);
+                    }}, 45000);
                 }
             }catch(Throwable t){ DypLog.i("PROFILE_KICK_ERR2 " + t); }
         }}, 1200);
@@ -6889,6 +8226,58 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
         }catch(Throwable t){ return url; }
     }
 
+    /**
+     * 用 WebView 自己发出的 aweme/post URL 当模板：只替换 max_cursor，其余参数原样保留，
+     * 再由调用方重新算 a_bogus / secsdk。
+     * 模板里的 uifid 参数与 cookie 的 UIFID_TEMP 不一定是同一个值，
+     * 所以必须从 query 里取 uifid 来算 secsdk 签名（否则 403）。
+     */
+    static String buildPostQueryFromTemplate(String webUrl, long cursor){
+        try{
+            if(webUrl == null) return "";
+            int q = webUrl.indexOf('?');
+            if(q < 0) return "";
+            String qs = webUrl.substring(q + 1);
+            int h = qs.indexOf('#');
+            if(h >= 0) qs = qs.substring(0, h);
+            StringBuilder sb = new StringBuilder();
+            boolean sawCursor = false;
+            for(String kv : qs.split("&")){
+                if(kv.length() == 0) continue;
+                int e = kv.indexOf('=');
+                String k = e > 0 ? kv.substring(0, e) : kv;
+                if(k.equals("a_bogus") || k.equals("timestamp") || k.equals("x-secsdk-web-signature")
+                        || k.equals("X-Bogus") || k.equals("_signature")) continue;
+                String nv = kv;
+                if(k.equals("max_cursor")){ nv = "max_cursor=" + cursor; sawCursor = true; }
+                if(sb.length() > 0) sb.append('&');
+                sb.append(nv);
+            }
+            if(!sawCursor){
+                if(sb.length() > 0) sb.append('&');
+                sb.append("max_cursor=").append(cursor);
+            }
+            return sb.toString();
+        }catch(Throwable t){ return ""; }
+    }
+    /** 从 query 里取 uifid 参数（URL 解码） */
+    static String uifidFromQuery(String query){
+        try{
+            if(query == null) return "";
+            for(String kv : query.split("&")){
+                int e = kv.indexOf('=');
+                if(e <= 0) continue;
+                String k = kv.substring(0, e);
+                if(k.equals("uifid") || k.equals("UIFID")){
+                    String v = kv.substring(e + 1);
+                    try{ v = java.net.URLDecoder.decode(v, "UTF-8"); }catch(Throwable t2){}
+                    return v;
+                }
+            }
+        }catch(Throwable t){}
+        return "";
+    }
+
     /** 抖音主页：按 max_cursor 反复翻页（每页重新算 a_bogus 签名），直到 has_more=0 */
     void fetchAllDyProfilePages(String firstUrl){
         // 抖音主页：签名翻页接管，避免 WebView 那边重复收集
@@ -6920,20 +8309,36 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
             + " | Cookie长度=" + (cookie == null ? 0 : cookie.length()));
         // msToken 最佳来源：WebView 自己发的这条请求 URL（firstUrl）里就带真值
         String msToken = pickMsTokenFromUrl(firstUrl);
+        if(msToken.length() == 0 && dyWebReqUrl != null && dyWebReqUrl.length() > 0)
+            msToken = pickMsTokenFromUrl(dyWebReqUrl);
         if(msToken.length() == 0) msToken = dyRealMsToken(cookie);
         DypLog.i("DYPROF_MSTOKEN_USED len=" + msToken.length());
         int page = 0;
         long cursor = 0L;
         int emptyStreak = 0;
         final int MAX_PAGE = 40;
-        final int COUNT = 18;
+        final int COUNT = 20;
         while(page < MAX_PAGE){
             page++;
             String query;
-            String uifid = dyCurUifid();
-            if(dyNoUifid) uifid = "";
-            query = DyDetail.buildPostQuery(secUid, cursor, COUNT, msToken, uifid);
-            String signed = DyDetail.signPostQuery(query, cookie, uifid.length() > 0);
+            String uifid = dyCurUifid(); if(dyNoUifid) uifid = "";
+            query = "";
+            String signed = null;
+            String tpl = dyWebReqUrl == null ? "" : dyWebReqUrl;
+            if(tpl.length() > 0 && !dyNoUifid){
+                query = buildPostQueryFromTemplate(tpl, cursor);
+                if(query.length() > 0){
+                    String tplUifid = uifidFromQuery(query);
+                    if(tplUifid.length() == 0) tplUifid = uifid;
+                    signed = DyDetail.signPostQueryUifid(query, tplUifid);
+                    DypLog.i("DYPROF_USE_TPL page=" + page + " cursor=" + cursor
+                        + " tplLen=" + tpl.length() + " tplUifidLen=" + tplUifid.length());
+                }
+            }
+            if(signed == null){
+                query = DyDetail.buildPostQuery(secUid, cursor, COUNT, msToken, uifid);
+                signed = DyDetail.signPostQuery(query, cookie, uifid.length() > 0);
+            }
             String url = DyDetail.API_POST + "?" + signed;
             // 关键诊断：每页带上什么 uifid / msToken、cookie 多长、签名后 URL 多长
             DypLog.i("DYPROF_REQ page=" + page + " cursor=" + cursor
@@ -6944,13 +8349,10 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
             if(page <= 2){
                 DypLog.i("DYPROF_FULLURL[" + page + "] " + url.substring(0, Math.min(260, url.length())));
             }
-            String body = null;
-            for(int attempt = 1; attempt <= 3; attempt++){
-                body = fetchProfilePageRaw(url);
-                if(body != null && body.length() >= 60) break;
-                DypLog.i("DYPROF_RETRY page=" + page + " attempt=" + attempt);
-                try{ Thread.sleep(700L * attempt); }catch(Throwable t){}
-            }
+            // 【风控保护】以前每页失败重试 3 次，一次解析就是 3 倍请求量，
+            // 实测很容易把账号打成「登录态掉线」。这里改成失败即停，
+            // 靠页间隔冷却保证不触发风控。
+            String body = fetchProfilePageRaw(url);
             if(body == null || body.length() < 60){
                 DypLog.i("DYPROF_PAGE_EMPTY page=" + page);
                 DiagLog.w(DiagLog.M_PARSE, "主页第 " + page + " 页为空 | cursor=" + cursor
@@ -7001,12 +8403,40 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
             }
             if(nextCursor <= 0) break;
             cursor = nextCursor;
-            // 间隔给足：抖音对连续翻页有节流，太快会被当成爬虫直接返回空
-            try{ Thread.sleep(1500); }catch(Throwable t){}
+            // 间隔给足：抖音对连续翻页有节流，太快会被当成爬虫直接返回空，
+            // 甚至把登录态打成掉线。3.5 秒一页，100 条也只要 15 秒左右。
+            try{ Thread.sleep(3500); }catch(Throwable t){}
         }
         int n;
         synchronized(profileCollected){ n = profileCollected.size(); }
         DypLog.i("DYPROF_DONE n=" + n + " pages=" + page);
+        if(n > 0 && page >= 2){
+            // 签名接口翻不了页：切桌面版主页，页面自己分页加载，hook 收集
+            final String fSec = secUid;
+            h.post(new Runnable(){ public void run(){
+                try{
+                    dyProfileRenderLocked = false;
+                    profileFetching = false;
+                    setupWebView();
+                    web.setVisibility(View.VISIBLE);
+                    try{
+                        pageParse.setVisibility(View.GONE);
+                        web.setLayoutParams(new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+                        web.bringToFront();
+                    }catch(Throwable t){}
+                    web.loadUrl("https://www.douyin.com/user/" + fSec);
+                    DypLog.i("DYPROF_DESKTOP_FALLBACK sec=" + fSec);
+                    h.postDelayed(new Runnable(){ public void run(){
+                        try{ web.evaluateJavascript(PROFILE_HOOK_JS, null); startDyProfileScroll(); }catch(Throwable t){}
+                    }}, 4000);
+                    h.postDelayed(new Runnable(){ public void run(){
+                        try{ dyProfileRenderLocked = true; scheduleProfileRender(); }catch(Throwable t){}
+                    }}, 60000);
+                }catch(Throwable t){ DypLog.i("DYPROF_DESKTOP_ERR " + t); }
+            }});
+            return;
+        }
         // 记录已翻完的 sec_uid，页面再发同一主页请求时直接忽略（避免并发翻页互相覆盖）
         dyProfileDoneSecUid = secUid == null ? "" : secUid;
         // 翻页结束必须把 fetching 放开，否则下一次解析主页会被 !profileFetching 挡住
@@ -7048,7 +8478,7 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
             + "  var all=document.querySelectorAll('div,main,section');"
             + "  for(var i=0;i<all.length;i++){"
             + "    var e=all[i];"
-            + "    if(e.scrollHeight>e.clientHeight+80 && e.clientHeight>200){"
+            + "    if(e.scrollHeight>e.clientHeight+40 && e.clientHeight>50){"
             + "      if(e.scrollHeight>bestH){bestH=e.scrollHeight;best=e;}"
             + "    }"
             + "  }"
@@ -7107,6 +8537,8 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
     volatile boolean dyProfileSignedOwned = false;
     /** 调试：强制不带 uifid（验证 uifid 是否必需） */
     boolean dyNoUifid = false;
+    /** 调试：自动同意「主页/合集解析」确认弹窗（仅 am start --ez autoconfirm true 时），用于自动化复现 */
+    volatile boolean debugAutoConfirm = false;
 
     /** 从各种抖音 URL 里抽 sec_uid */
     static String extractSecUid(String url){
@@ -7719,6 +9151,42 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
         return "mp4";
     }
 
+    /** 音频直链 → 扩展名（汽水/网易云等音乐平台下载用）。
+     *  汽水 wav/flac/m4a，网易云 flac/mp3，按 URL 里的格式参数或后缀判。 */
+    static String extForAudioUrl(String url){
+        if(url == null) return "mp3";
+        String u = url.toLowerCase(java.util.Locale.US);
+        if(u.indexOf(".flac") >= 0) return "flac";
+        if(u.indexOf("mime_type=audio_wav") >= 0 || u.indexOf(".wav") >= 0) return "wav";
+        if(u.indexOf("mime_type=audio_mp4") >= 0 || u.indexOf(".m4a") >= 0) return "m4a";
+        if(u.indexOf(".mp3") >= 0) return "mp3";
+        return "mp3";
+    }
+
+    /** 音乐档位的 format 字符串 → 扩展名。汽水 qualities 的 format 字段
+     *  （wav/flac/m4a/pcm_s24le）比 URL 里的 mime_type 更可靠。 */
+    static String extForFormat(String fmt){
+        if(fmt == null) return "mp3";
+        String f = fmt.toLowerCase(java.util.Locale.US).trim();
+        if(f.equals("wav") || f.equals("pcm") || f.equals("pcm_s24le")) return "wav";
+        if(f.equals("flac")) return "flac";
+        if(f.equals("m4a") || f.equals("aac")) return "m4a";
+        if(f.equals("mp3")) return "mp3";
+        return "mp3";
+    }
+
+    /** 音乐档位扩展名：优先用 curGears[idx][2] 存的 format，URL 后缀兜底 */
+    String extForGear(int idx){
+        if(idx >= 0 && idx < curGears.size()){
+            String[] g = curGears.get(idx);
+            if(g != null && g.length > 2 && g[2] != null && g[2].length() > 0){
+                String e = extForFormat(g[2]);
+                if(!"mp3".equals(e)) return e;
+            }
+        }
+        return extForAudioUrl(gearUrl(idx));
+    }
+
     /**
      * 设备是否支持 AV1 硬解。
      * 抖音的原画（ratio=default）是 WebM + AV1 + Opus，绝大多数机型（骁龙 8 Gen1 及更早、
@@ -7974,8 +9442,7 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
                     LinearLayout row = new LinearLayout(MainActivity.this);
                     row.setOrientation(LinearLayout.VERTICAL);
                     row.setPadding(dp(12), dp(10), dp(12), dp(10));
-                    row.setBackground(makeRoundRect(curDark ? 0xFF24272F : 0xFFFFFFFF,
-                            curDark ? 0xFF333842 : 0xFFE1E4E9, 12));
+                    row.setBackground(makeRoundRect(UiPrefs.palette(MainActivity.this)[2], UiPrefs.palette(MainActivity.this)[4], 12));
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
                     lp.bottomMargin = dp(8);
@@ -7986,7 +9453,7 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
                     if(d.length() > 70) d = d.substring(0, 70) + "…";
                     title.setText((i + 1) + ". " + d);
                     title.setTextSize(13);
-                    title.setTextColor(curDark ? 0xFFE8EAF0 : 0xFF1A1C22);
+                    title.setTextColor(UiPrefs.palette(MainActivity.this)[5]);
                     title.setPadding(0, 0, 0, dp(6));
                     row.addView(title);
 
@@ -7996,12 +9463,16 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
                     TextView btnDl = new TextView(MainActivity.this);
                     btnDl.setText("下载");
                     btnDl.setTextSize(12);
-                    btnDl.setTextColor(0xFFFE2C55);
+                    btnDl.setTextColor(UiPrefs.accentColor(MainActivity.this));
                     btnDl.setPadding(dp(10), dp(5), dp(10), dp(5));
-                    btnDl.setBackground(makeRoundRect(0x1AFE2C55, 0, 8));
+                    btnDl.setBackground(makeRoundRect(UiPrefs.accentSoft(MainActivity.this, 0x1A), 0, 8));
                     btnDl.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
                         if(it.directUrl != null && it.directUrl.length() > 0){
-                            enqueueDownload(it.directUrl, "第" + (idx + 1) + "集", "mp4", "合集", mixDir);
+                            // 合集：平台按条目判，标题带上（文件名 = 标题名 + 第几集）
+                            String pNow = platOf(it.url != null && it.url.length() > 0 ? it.url : it.directUrl);
+                            String ti = (it.title != null) ? it.title : "";
+                            enqueueDownloadPlat(it.directUrl, "第" + (idx + 1) + "集", "mp4",
+                                    "合集", mixDir, pNow, it.id, "", ti);
                             s("已加入下载队列：第 " + (idx + 1) + " 集");
                             showHintToast("已加入下载队列");
                         } else s("该条无视频地址");
@@ -8114,10 +9585,13 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
                     continue;
                 }
                 String nb = (titlePrefix.length() > 0 ? titlePrefix + "_" : "") + "第" + (i + 1) + "集";
+                // 有标题就按标题命名（合集/主页列表都带 title），
+                // 传 title 进去 enqueueDownloadPlat 会生成 <平台前缀><标题>_第N集
+                String ti = (it.title != null) ? it.title : "";
                 if(dirOverride != null && dirOverride.length() > 0){
-                    enqueueDownload(u, nb, "mp4", category, dirOverride);
+                    enqueueDownloadPlat(u, nb, "mp4", category, dirOverride, "", it.id, "", ti);
                 } else {
-                    enqueueDownload(u, nb, "mp4", category);
+                    enqueueDownloadPlat(u, nb, "mp4", category, "", "", it.id, "", ti);
                 }
                 cnt++;
             }
@@ -8317,12 +9791,7 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
     }
 
     /** 最终生效的深色判断（供 applyTheme / 各 UI 使用） */
-    boolean isDarkMode(){
-        String m = themeMode();
-        if(THEME_DARK.equals(m)) return true;
-        if(THEME_LIGHT.equals(m)) return false;
-        return systemDark();
-    }
+    boolean isDarkMode(){ return UiPrefs.themeDark(this); }
 
     /** 切换主题模式 */
     void setThemeMode(String mode){
@@ -8403,6 +9872,457 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
             .create().show();
     }
 
+    /** 主题色选择：预设 / 跟随壁纸 / 自定义 RGB */
+    void showAccentDialog(){
+        String[] items = new String[UiPrefs.ACCENT_NAMES.length + 2];
+        System.arraycopy(UiPrefs.ACCENT_NAMES, 0, items, 0, UiPrefs.ACCENT_NAMES.length);
+        items[UiPrefs.ACCENT_NAMES.length] = "跟随壁纸 · 系统取色（Android 12+ 最准）";
+        items[UiPrefs.ACCENT_NAMES.length + 1] = "自定义颜色 · RGB 调色";
+        int sel = -1;
+        String mode = UiPrefs.accentMode(this);
+        if("wallpaper".equals(mode)) sel = UiPrefs.ACCENT_NAMES.length;
+        else if("custom".equals(mode)) sel = UiPrefs.ACCENT_NAMES.length + 1;
+        else {
+            int c = UiPrefs.accentColor(this);
+            for(int i = 0; i < UiPrefs.ACCENT_COLORS.length; i++){
+                if(UiPrefs.ACCENT_COLORS[i] == c) sel = i;
+            }
+        }
+        dypDlg()
+            .setTitle("主题色")
+            .setSingleChoiceItems(items, sel, new android.content.DialogInterface.OnClickListener(){
+                public void onClick(android.content.DialogInterface dd, int which){
+                    try{ dd.dismiss(); }catch(Throwable t){}
+                    if(which < UiPrefs.ACCENT_COLORS.length){
+                        UiPrefs.setAccentPreset(MainActivity.this, UiPrefs.ACCENT_COLORS[which]);
+                        applyTheme(curDark);
+                        refreshThemeDependents();
+                    } else if(which == UiPrefs.ACCENT_COLORS.length){
+                        UiPrefs.setAccentWallpaper(MainActivity.this);
+                        applyTheme(curDark);
+                        refreshThemeDependents();
+                        showHintToast("已跟随壁纸取色，换壁纸后重开 App 生效");
+                    } else {
+                        showAccentCustomDialog();
+                    }
+                }
+            })
+            .setNegativeButton("取消", null)
+            .create().show();
+    }
+
+    /** 自定义主题色：RGB 三滑杆 + 实时预览 */
+    void showAccentCustomDialog(){
+        curDark = isDarkMode();
+        int cur = UiPrefs.accentColor(this);
+        final int[] rgb = { android.graphics.Color.red(cur),
+                android.graphics.Color.green(cur), android.graphics.Color.blue(cur) };
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(12), dp(20), dp(4));
+        final TextView preview = new TextView(this);
+        preview.setText("预览 · 解析按钮就是这个颜色");
+        preview.setTextColor(0xFFFFFFFF);
+        preview.setGravity(android.view.Gravity.CENTER);
+        preview.setTextSize(14);
+        preview.setPadding(0, dp(12), 0, dp(12));
+        preview.setBackground(makeRoundRect(cur, 0, 14));
+        box.addView(preview);
+        String[] names = { "红 R", "绿 G", "蓝 B" };
+        for(int i = 0; i < 3; i++){
+            final int idx = i;
+            TextView lab = new TextView(this);
+            lab.setText(names[i]);
+            lab.setTextSize(12);
+            lab.setTextColor(curDark ? C_DARK_SUB : C_LIGHT_SUB);
+            lab.setPadding(0, dp(10), 0, 0);
+            box.addView(lab);
+            android.widget.SeekBar bar = new android.widget.SeekBar(this);
+            bar.setMax(255);
+            bar.setProgress(rgb[i]);
+            bar.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){
+                public void onProgressChanged(android.widget.SeekBar sb, int p, boolean fromUser){
+                    rgb[idx] = p;
+                    int c = android.graphics.Color.rgb(rgb[0], rgb[1], rgb[2]);
+                    preview.setBackground(makeRoundRect(c, 0, 14));
+                    preview.setText(String.format("预览 · #%06X", c & 0xFFFFFF));
+                }
+                public void onStartTrackingTouch(android.widget.SeekBar sb){}
+                public void onStopTrackingTouch(android.widget.SeekBar sb){}
+            });
+            box.addView(bar);
+        }
+        dypDlg()
+            .setTitle("自定义主题色")
+            .setView(box)
+            .setPositiveButton("应用", new android.content.DialogInterface.OnClickListener(){
+                public void onClick(android.content.DialogInterface d, int w){
+                    UiPrefs.setAccentCustom(MainActivity.this,
+                            android.graphics.Color.rgb(rgb[0], rgb[1], rgb[2]));
+                    applyTheme(curDark);
+                    refreshThemeDependents();
+                }
+            })
+            .setNegativeButton("取消", null)
+            .create().show();
+    }
+
+
+    // ===== 音乐搜索页 =====
+    View musicPage;
+    void showMusicSearchPage(){
+        if(musicPage != null){ musicPage.setVisibility(View.VISIBLE); return; }
+        final int[] pal = UiPrefs.palette(MainActivity.this);
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(pal[0]);
+        page.setClickable(true);
+        page.setFocusable(true);
+        page.setPadding(dp(16), dp(16), dp(16), dp(16));
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        TextView back = new TextView(this);
+        back.setText("‹"); back.setTextSize(24); back.setTextColor(pal[5]);
+        back.setPadding(0,0,dp(12),0);
+        back.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){ musicPage.setVisibility(View.GONE); }});
+        TextView title = new TextView(this);
+        title.setText("音乐搜索"); title.setTextSize(20);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        title.setTextColor(pal[5]);
+        title.setLayoutParams(new LinearLayout.LayoutParams(0,
+            LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView dots = new TextView(this);
+        dots.setText("⋮"); dots.setTextSize(22); dots.setTextColor(pal[5]);
+        dots.setPadding(dp(12),0,dp(4),0);
+        head.addView(back); head.addView(title); head.addView(dots);
+        page.addView(head);
+        final android.widget.EditText kw = new android.widget.EditText(this);
+        kw.setHint("搜索歌曲 / 歌手…");
+        kw.setTextColor(pal[5]); kw.setHintTextColor(pal[7]);
+        kw.setBackground(makeRoundRect(pal[2], pal[4], 999));
+        kw.setPadding(dp(16), dp(10), dp(16), dp(10));
+        LinearLayout.LayoutParams kwLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        kwLp.topMargin = dp(14);
+        kw.setLayoutParams(kwLp);
+        page.addView(kw);
+        final TextView go = new TextView(this);
+        go.setText("搜索"); go.setGravity(android.view.Gravity.CENTER);
+        go.setTextColor(0xFFFFFFFF); go.setTextSize(15);
+        go.setBackground(makeRoundRect(UiPrefs.accentColor(this), 0, 999));
+        go.setPadding(0, dp(11), 0, dp(11));
+        LinearLayout.LayoutParams goLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        goLp.topMargin = dp(10);
+        go.setLayoutParams(goLp);
+        page.addView(go);
+        final android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        final LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(0, dp(12), 0, dp(12));
+        sv.addView(list);
+        sv.setLayoutParams(new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        page.addView(sv);
+        dots.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                String[] items = {
+                    "平台：" + MusicSearch.PLATS[MusicSearch.plat(MainActivity.this)],
+                    "API 接口：" + (MusicSearch.isBuiltin(MainActivity.this) ? "内置接口" : "自定义接口"),
+                    "自定义 API 地址",
+                    "音质：" + MusicSearch.BR_LABELS[MusicSearch.br(MainActivity.this)]
+                };
+                dypDlg().setTitle("音乐搜索设置").setItems(items,
+                    new android.content.DialogInterface.OnClickListener(){
+                    public void onClick(android.content.DialogInterface d, int w){
+                        if(w == 0){
+                            dypDlg().setTitle("选择平台").setItems(MusicSearch.PLATS,
+                                new android.content.DialogInterface.OnClickListener(){
+                                public void onClick(android.content.DialogInterface d2, int w2){
+                                    MusicSearch.setPlat(MainActivity.this, w2);
+                                    showHintToast("平台：" + MusicSearch.PLATS[w2]);
+                                }}).create().show();
+                        } else if(w == 1){
+                            String[] apis = {"内置接口", "自定义接口"};
+                            dypDlg().setTitle("API 接口").setItems(apis,
+                                new android.content.DialogInterface.OnClickListener(){
+                                public void onClick(android.content.DialogInterface d2, int w2){
+                                    if(w2 == 0){ MusicSearch.setApiBase(MainActivity.this, "");
+                                        showHintToast("已切回内置接口"); }
+                                    else showMusicApiInput();
+                                }}).create().show();
+                        } else if(w == 2){
+                            showMusicApiInput();
+                        } else {
+                            dypDlg().setTitle("音质").setItems(MusicSearch.BR_LABELS,
+                                new android.content.DialogInterface.OnClickListener(){
+                                public void onClick(android.content.DialogInterface d2, int w2){
+                                    MusicSearch.setBr(MainActivity.this, w2);
+                                }}).create().show();
+                        }
+                    }}).setNegativeButton("关闭", null).create().show();
+            }});
+        go.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                final String q = kw.getText().toString().trim();
+                if(q.length() == 0){ showHintToast("先输入歌名或歌手"); return; }
+                list.removeAllViews();
+                TextView loading = new TextView(MainActivity.this);
+                loading.setText("搜索中…"); loading.setTextColor(pal[6]);
+                list.addView(loading);
+                new Thread(new Runnable(){ public void run(){
+                    final java.util.List<MusicSearch.Item> items =
+                        MusicSearch.search(MainActivity.this, q);
+                    h.post(new Runnable(){ public void run(){
+                        list.removeAllViews();
+                        if(items.isEmpty()){
+                            TextView e = new TextView(MainActivity.this);
+                            e.setText(MusicSearch.lastError.length() > 0 ? "搜索失败：" + MusicSearch.lastError : "没搜到，换个关键词或切换平台/API 试试");
+                            e.setTextColor(pal[6]); list.addView(e); return;
+                        }
+                        for(final MusicSearch.Item it : items){
+                            LinearLayout row = new LinearLayout(MainActivity.this);
+                            row.setOrientation(LinearLayout.HORIZONTAL);
+                            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                            row.setBackground(makeRoundRect(pal[2], pal[4], 16));
+                            row.setPadding(dp(14), dp(12), dp(14), dp(12));
+                            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT);
+                            rLp.bottomMargin = dp(8);
+                            row.setLayoutParams(rLp);
+                            LinearLayout texts = new LinearLayout(MainActivity.this);
+                            texts.setOrientation(LinearLayout.VERTICAL);
+                            texts.setLayoutParams(new LinearLayout.LayoutParams(0,
+                                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                            TextView nm = new TextView(MainActivity.this);
+                            nm.setText(it.name.length() > 0 ? it.name : "未知歌曲");
+                            nm.setTextColor(pal[5]); nm.setTextSize(15);
+                            TextView sub = new TextView(MainActivity.this);
+                            sub.setText(it.artist + (it.album.length() > 0 ? " · " + it.album : ""));
+                            sub.setTextColor(pal[6]); sub.setTextSize(12);
+                            texts.addView(nm); texts.addView(sub);
+                            row.addView(texts);
+                            TextView dl = new TextView(MainActivity.this);
+                            dl.setText("⬇"); dl.setTextSize(18); dl.setTextColor(pal[5]);
+                            dl.setPadding(dp(10),0,dp(4),0);
+                            dl.setOnClickListener(new View.OnClickListener(){
+                                public void onClick(View v){
+                                    if(it.playUrl.length() > 8){
+                                        enqueueDownload(it.playUrl, it.name, "mp3", "音频");
+                                        showHintToast("已加入下载");
+                                    } else {
+                                        showHintToast("这首暂无直链，点行用解析打开");
+                                    }
+                                }});
+                            row.addView(dl);
+                            row.setOnClickListener(new View.OnClickListener(){
+                                public void onClick(View v){
+                                    musicPage.setVisibility(View.GONE);
+                                    switchTab(0);
+                                    if(input != null) input.setText(
+                                        it.playUrl.length() > 8 ? it.playUrl : it.name);
+                                }});
+                            list.addView(row);
+                        }
+                    }});
+                }}).start();
+            }});
+        musicPage = page;
+        android.widget.FrameLayout rootFrame = new android.widget.FrameLayout(this);
+        View root = findViewById(R.id.root);
+        android.view.ViewGroup parent = (android.view.ViewGroup) root.getParent();
+        parent.removeView(root);
+        rootFrame.addView(root);
+        rootFrame.addView(page, new android.widget.FrameLayout.LayoutParams(
+            android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+            android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        parent.addView(rootFrame);
+    }
+
+    void showMusicApiInput(){
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(10), dp(20), 0);
+        final android.widget.EditText et = new android.widget.EditText(this);
+        et.setHint("API 地址 https://你的API域名");
+        et.setText(MusicSearch.isBuiltin(this) ? "" : MusicSearch.apiBase(this));
+        final android.widget.EditText keyEt = new android.widget.EditText(this);
+        keyEt.setHint("API 密钥 token");
+        box.addView(et); box.addView(keyEt);
+        dypDlg().setTitle("自定义 API").setView(box)
+            .setPositiveButton("保存", new android.content.DialogInterface.OnClickListener(){
+                public void onClick(android.content.DialogInterface d, int w){
+                    MusicSearch.setApiBase(MainActivity.this, et.getText().toString());
+                    MusicSearch.setApiKey(MainActivity.this, keyEt.getText().toString());
+                    showHintToast("API 已保存");
+                }})
+            .setNeutralButton("恢复内置", new android.content.DialogInterface.OnClickListener(){
+                public void onClick(android.content.DialogInterface d, int w){
+                    MusicSearch.setApiBase(MainActivity.this, "");
+                }})
+            .setNegativeButton("取消", null).create().show();
+    }
+
+    void showUiThemeDialog(){
+        dypDlg().setTitle("主题切换")
+            .setItems(UiPrefs.THEME_NAMES, new android.content.DialogInterface.OnClickListener(){
+                public void onClick(android.content.DialogInterface d, int w){
+                    UiPrefs.setTheme(MainActivity.this, w);
+                    applyTheme(UiPrefs.themeDark(MainActivity.this));
+                    buildSettingsPage();
+                    showHintToast("已切换主题：" + UiPrefs.THEME_NAMES[w]);
+                }
+            }).setNegativeButton("取消", null).create().show();
+    }
+
+    /** 全局字体大小：85% ~ 130% 滑杆，应用后重建界面 */
+    void showFontSizeDialog(){
+        curDark = isDarkMode();
+        final int[] pct = { Math.round(UiPrefs.fontScale(this) * 100) };
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(12), dp(20), dp(4));
+        final TextView preview = new TextView(this);
+        preview.setText("预览文字 解析器 Pro · YouTube 1080P");
+        preview.setTextColor(curDark ? C_DARK_TEXT : C_LIGHT_TEXT);
+        preview.setTextSize(16f * pct[0] / 100f);
+        box.addView(preview);
+        final TextView lab = new TextView(this);
+        lab.setText("当前 " + pct[0] + "%");
+        lab.setTextSize(12);
+        lab.setTextColor(curDark ? C_DARK_SUB : C_LIGHT_SUB);
+        lab.setPadding(0, dp(12), 0, 0);
+        box.addView(lab);
+        android.widget.SeekBar bar = new android.widget.SeekBar(this);
+        bar.setMax(45); // 85 ~ 130
+        bar.setProgress(Math.max(0, Math.min(45, pct[0] - 85)));
+        bar.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(android.widget.SeekBar sb, int p, boolean fromUser){
+                pct[0] = 85 + p;
+                lab.setText("当前 " + pct[0] + "%");
+                preview.setTextSize(16f * pct[0] / 100f);
+            }
+            public void onStartTrackingTouch(android.widget.SeekBar sb){}
+            public void onStopTrackingTouch(android.widget.SeekBar sb){}
+        });
+        box.addView(bar);
+        dypDlg()
+            .setTitle("字体大小")
+            .setView(box)
+            .setPositiveButton("应用", new android.content.DialogInterface.OnClickListener(){
+                public void onClick(android.content.DialogInterface d, int w){
+                    UiPrefs.setFontScale(MainActivity.this, pct[0] / 100f);
+                    showHintToast("字体大小已调整为 " + pct[0] + "%");
+                    recreate();
+                }
+            })
+            .setNeutralButton("恢复 100%", new android.content.DialogInterface.OnClickListener(){
+                public void onClick(android.content.DialogInterface d, int w){
+                    UiPrefs.setFontScale(MainActivity.this, 1.0f);
+                    recreate();
+                }
+            })
+            .setNegativeButton("取消", null)
+            .create().show();
+    }
+
+    /** 自定义字体菜单：导入 TTF/OTF / 恢复默认 */
+    void showFontMenu(){
+        boolean has = UiPrefs.fontName(this).length() > 0;
+        String[] items = has
+            ? new String[]{ "导入新字体（TTF / OTF）", "恢复系统默认字体" }
+            : new String[]{ "导入字体（TTF / OTF）" };
+        dypDlg()
+            .setTitle("自定义字体")
+            .setItems(items, new android.content.DialogInterface.OnClickListener(){
+                public void onClick(android.content.DialogInterface d, int w){
+                    if(w == 0){
+                        try{
+                            android.content.Intent it = new android.content.Intent(
+                                    android.content.Intent.ACTION_OPEN_DOCUMENT);
+                            it.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+                            it.setType("*/*");
+                            it.putExtra(android.content.Intent.EXTRA_MIME_TYPES,
+                                    new String[]{ "font/ttf", "font/otf",
+                                            "application/x-font-ttf", "application/x-font-otf",
+                                            "application/octet-stream" });
+                            startActivityForResult(it, REQ_FONT);
+                        }catch(Throwable t){ showHintToast("打开文件选择器失败"); }
+                    } else {
+                        try{
+                            java.io.File f = UiPrefs.fontFile(MainActivity.this);
+                            if(f != null) f.delete();
+                            new java.io.File(getFilesDir(), "custom_font.ttf").delete();
+                            new java.io.File(getFilesDir(), "custom_font.otf").delete();
+                        }catch(Throwable t){}
+                        UiPrefs.setFontName(MainActivity.this, "");
+                        showHintToast("已恢复系统默认字体");
+                        recreate();
+                    }
+                }
+            })
+            .setNegativeButton("取消", null)
+            .create().show();
+    }
+
+    /** 字体文件选好后：校验扩展名、拷进 App 私有目录、验证能加载 */
+    void onFontPicked(final android.net.Uri uri){
+        new Thread(new Runnable(){ public void run(){
+            String name = "";
+            try{
+                android.database.Cursor c = getContentResolver().query(uri,
+                        new String[]{ android.provider.OpenableColumns.DISPLAY_NAME },
+                        null, null, null);
+                if(c != null){
+                    if(c.moveToFirst()) name = c.getString(0);
+                    c.close();
+                }
+            }catch(Throwable t){}
+            final String display = name == null ? "" : name;
+            String lower = display.toLowerCase();
+            final boolean isOtf = lower.endsWith(".otf");
+            if(!lower.endsWith(".ttf") && !isOtf){
+                toastMain("只支持 TTF / OTF 字体文件");
+                return;
+            }
+            try{
+                java.io.File dst = new java.io.File(getFilesDir(),
+                        isOtf ? "custom_font.otf" : "custom_font.ttf");
+                java.io.InputStream in = getContentResolver().openInputStream(uri);
+                if(in == null){ toastMain("读不到这个字体文件"); return; }
+                java.io.FileOutputStream out = new java.io.FileOutputStream(dst);
+                byte[] buf = new byte[65536];
+                int n; long total = 0;
+                while((n = in.read(buf)) > 0){
+                    total += n;
+                    if(total > 64L * 1024 * 1024){
+                        out.close(); in.close(); dst.delete();
+                        toastMain("字体文件太大了（上限 64MB）");
+                        return;
+                    }
+                    out.write(buf, 0, n);
+                }
+                out.close(); in.close();
+                // 验证字体能被系统加载，坏字体直接拒绝
+                android.graphics.Typeface tf = android.graphics.Typeface.createFromFile(dst);
+                if(tf == null) throw new RuntimeException("typeface null");
+                // 清掉另一种扩展名的旧字体，避免读到旧的
+                new java.io.File(getFilesDir(), isOtf ? "custom_font.ttf" : "custom_font.otf").delete();
+                UiPrefs.setFontName(MainActivity.this, display);
+                h.post(new Runnable(){ public void run(){
+                    showHintToast("字体已应用：" + display);
+                    recreate();
+                }});
+            }catch(Throwable t){
+                DypLog.i("FONT_IMPORT_ERR " + t);
+                toastMain("字体导入失败，换一个 TTF/OTF 文件试试");
+            }
+        }}).start();
+    }
+
     /** 主题变化后重建依赖主题的界面 */
     void refreshThemeDependents(){
         try{
@@ -8414,17 +10334,24 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
 
     void applyTheme(boolean dark){
         try{ getSharedPreferences(SP, MODE_PRIVATE).edit().putBoolean(KEY_DARK, dark).apply(); }catch(Throwable t){}
-        curDark = dark;
-        int bg      = dark ? C_DARK_BG : C_LIGHT_BG;
-        int surface = dark ? C_DARK_SURFACE : C_LIGHT_SURFACE;
-        int alt     = dark ? C_DARK_ALT : C_LIGHT_ALT;
-        int stroke  = dark ? C_DARK_STROKE : C_LIGHT_STROKE;
-        int textC   = dark ? C_DARK_TEXT : C_LIGHT_TEXT;
-        int subC    = dark ? C_DARK_SUB : C_LIGHT_SUB;
-        int hintC   = dark ? C_DARK_HINT : C_LIGHT_HINT;
+        curDark = UiPrefs.themeDark(this);
+        int[] pal = UiPrefs.palette(MainActivity.this);
+        int bg = pal[0], surface = pal[2], alt = pal[3], stroke = pal[4];
+        int textC = pal[5], subC = pal[6], hintC = pal[7];
 
         View root = findViewById(R.id.root);
-        if(root != null) root.setBackgroundColor(bg);
+        if(root != null){
+            android.graphics.drawable.GradientDrawable gd =
+                new android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                    new int[]{ pal[0], pal[1] });
+            root.setBackground(gd);
+        }
+        // 底部悬浮导航玻璃底
+        try{
+            View nav = findViewById(R.id.bottomNav);
+            if(nav != null) nav.setBackground(makeRoundRect(surface, stroke, 20));
+        }catch(Throwable t){}
         View t1 = findViewById(R.id.tvTitleDY);
         if(t1 instanceof TextView) ((TextView)t1).setTextColor(textC);
         if(input != null){
@@ -8432,14 +10359,47 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
             input.setTextColor(textC);
             input.setHintTextColor(hintC);
         }
+        if(btnClearInput != null) btnClearInput.setTextColor(hintC);
         if(status != null) status.setTextColor(subC);
         if(btnPlay != null){ btnPlay.setBackground(makeRoundRect(alt, stroke, 12)); btnPlay.setTextColor(textC); }
         if(btnDl   != null){ btnDl.setBackground(makeRoundRect(alt, stroke, 12));   btnDl.setTextColor(textC); }
+        if(btnGear  != null){ btnGear.setBackground(makeRoundRect(alt, stroke, 12));   btnGear.setTextColor(textC); }
         if(btnAudio != null){ btnAudio.setBackground(makeRoundRect(alt, stroke, 12)); btnAudio.setTextColor(textC); }
         if(btnMusic != null){ btnMusic.setBackground(makeRoundRect(alt, stroke, 12)); btnMusic.setTextColor(textC); }
         if(btnTheme != null){ btnTheme.setTextColor(subC); btnTheme.setText(themeButtonLabel()); }
         if(img != null) img.setBackgroundColor(alt);
+        // 主题色：解析大按钮 / 全屏 / 批量下载 / 标题 Pro / 进度条
+        try{
+            int accent = UiPrefs.accentColor(this);
+            int[] primaryBtns = { R.id.btn, R.id.btnFull, R.id.btnDlAll, R.id.btnBatchDl };
+            for(int id : primaryBtns){
+                View v = findViewById(id);
+                if(v != null) v.setBackground(makeRoundRect(accent, 0, 14));
+            }
+            View pro = findViewById(R.id.tvTitle);
+            if(pro instanceof TextView) ((TextView) pro).setTextColor(accent);
+            if(progressPct != null) progressPct.setTextColor(accent);
+            if(progressBar != null && android.os.Build.VERSION.SDK_INT >= 21){
+                progressBar.setProgressTintList(
+                        android.content.res.ColorStateList.valueOf(accent));
+            }
+            View dlCount = findViewById(R.id.dlCount);
+            if(dlCount instanceof TextView) ((TextView) dlCount).setTextColor(accent);
+            View dlBar = findViewById(R.id.dlTotalBar);
+            if(dlBar instanceof android.widget.ProgressBar
+                    && android.os.Build.VERSION.SDK_INT >= 21){
+                ((android.widget.ProgressBar) dlBar).setProgressTintList(
+                        android.content.res.ColorStateList.valueOf(accent));
+            }
+        }catch(Throwable t){}
+        // 自定义字体刷到当前界面
+        try{
+            View root2 = findViewById(R.id.root);
+            if(root2 != null) UiPrefs.applyFontTree(this, root2);
+        }catch(Throwable t){}
         if(curResult != null && curResult.length() > 0) renderCards(curResult);
+        // 切主题后分组卡片/历史/下载行跟着变
+        try{ if(settingsWrap != null) refreshThemeDependents(); }catch(Throwable t){}
     }
 
     android.graphics.drawable.GradientDrawable makeRoundRect(int fill, int strokeColor, int radiusDp){
@@ -8471,7 +10431,14 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
     // 短字段在前（用户关心的核心信息），超长字段（封面/直链/图集）排后面
     static final String[] CARD_ORDER = {
         "作品ID", "类型", "作者", "时长", "发布时间", "发布地点", "话题", "描述",
-        "视频直链", "无水印直链", "封面", "图集"
+        "视频直链", "视频直链·无声", "画质直链·8K", "画质直链·4K", "画质直链·2K", "画质直链·1440P",
+        "画质直链·1080P", "画质直链·720P", "画质直链·540P", "画质直链·480P",
+        "画质直链·360P", "画质直链·低清", "画质直链·默认画质",
+        "音质直链·无损", "音质直链·320K", "音质直链·192K", "音质直链·128K",
+        "音频直链",
+        "原声直链", "原声标题",
+        "背景音乐直链", "背景音乐标题", "背景音乐", "音乐作者", "音轨直链",
+        "无水印直链", "封面", "图集"
     };
 
     void renderCards(final String text){
@@ -8521,7 +10488,7 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
     View buildCard(String label, String value, final boolean copyable){
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(makeRoundRect(curDark ? C_DARK_SURFACE : C_LIGHT_SURFACE,
+        card.setBackground(makeRoundRect(UiPrefs.palette(MainActivity.this)[2],
                 curDark ? C_DARK_STROKE : C_LIGHT_STROKE, 16));
         card.setPadding(dp(16), dp(14), dp(16), dp(14));
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
@@ -8536,7 +10503,7 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
         TextView tag = new TextView(this);
         tag.setText(label);
         tag.setTextSize(12);
-        tag.setTextColor(0xFFFE2C55);
+        tag.setTextColor(UiPrefs.accentColor(this));
         tag.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         tag.setBackground(makeRoundRect(curDark ? 0xFF23262F : 0xFFF0F1F4, 0, 8));
         tag.setPadding(dp(8), dp(3), dp(8), dp(3));
@@ -8580,7 +10547,7 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
             final TextView tg = new TextView(this);
             tg.setText("展开 ▼");
             tg.setTextSize(11);
-            tg.setTextColor(0xFFFE2C55);
+            tg.setTextColor(UiPrefs.accentColor(this));
             tg.setPadding(0, dp(6), 0, 0);
             tg.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             final boolean[] open = {false};
@@ -8599,14 +10566,15 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
     String httpGetText(String url, int connectMs, int readMs){
         HttpURLConnection c = null;
         try{
-            if(SrvClient.isBuiltin(url)) DypLog.i("SRV_PIN_HIT " + url.substring(0, Math.min(60, url.length())));
             c = openConnRetry(url);
-            if(SrvClient.isBuiltin(url)){
-                DypLog.i("SRV_HDR_TS=" + c.getRequestProperty("X-TS"));
-            }
             c.setInstanceFollowRedirects(true);
             c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13; DYParse) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
             c.setRequestProperty("Accept", "*/*");
+            // 名单共享链：显式要求不走缓存
+            if(url.indexOf("sharechain.qq.com") >= 0 || url.indexOf("share.weiyun.com") >= 0){
+                c.setRequestProperty("Cache-Control", "no-cache, no-store, max-age=0");
+                c.setRequestProperty("Pragma", "no-cache");
+            }
             c.setConnectTimeout(connectMs);
             c.setReadTimeout(readMs);
             int code = c.getResponseCode();
@@ -8641,52 +10609,48 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
             String apkUrl = "", apkName = "";
             StringBuilder why = new StringBuilder();
 
-            // ---- 源 0：自建服务器 version.json（优先，可配置）----
-            String srv = getSharedPreferences(SP, MODE_PRIVATE).getString(KEY_DYP_SRV, DYP_SRV_DEFAULT);
-            if(srv != null && srv.length() > 0){
-                String srvBody = httpGetText(srv + "/version.json", 7000, 9000);
-                if(srvBody != null){
-                    // ---- 升级公告：解决老版本版本号算法 bug 导致的「检测不到更新」----
-                    // 服务器在 version.json 里下发 upgrade_notice（JSON 对象）：
-                    //   {"title":"提示","message":"正文","url":"下载页","until":1030703,"once_per_day":0}
-                    // 条件：当前 versionCode < until 才显示；只对老版本生效，新版本不会再弹。
-                    // 老版本（1.3.7.1 及以前）的 parseVer 有 bug，无法识别四位版本更新，
-                    // 只能靠这个通道把它们引导到 Gitee 手动更新一次。
-                    checkUpgradeNotice(srvBody);
-
-                    String st = jget(srvBody, "tag");
-                    if(st != null && st.length() > 0){
-                        tag = st;
-                        name = jget(srvBody, "name");
-                        bodyTxt = jget(srvBody, "body");
-                        apkUrl = jget(srvBody, "apk");
-                        if(apkUrl != null && apkUrl.length() > 0){
-                            apkName = apkUrl.substring(apkUrl.lastIndexOf('/') + 1);
-                        }
-                        html = srv;
-                        // 强制更新标记：force=1 或 min_version=<versionCode>
-                        // 服务器不可达时这两项读不到，force 就为 false，不影响使用
-                        try{
-                            SharedPreferences.Editor ed = getSharedPreferences(SP, MODE_PRIVATE).edit();
-                            String mv = jnum(srvBody, "min_version");
-                            if(mv != null && mv.length() > 0){
-                                int mvi = (int) Double.parseDouble(mv);
-                                if(mvi > 0) ed.putInt(KEY_FORCE_MIN, mvi);
-                            }
-                            String fo = jnum(srvBody, "force");
-                            int nv = parseVer(tag);
-                            if(nv > 0 && fo != null
-                                    && ("1".equals(fo) || "true".equalsIgnoreCase(fo))){
-                                ed.putBoolean("force_" + nv, true);
-                            }
-                            ed.apply();
-                            DypLog.i("UPDATE_FORCE_INFO force=" + fo + " min=" + mv);
-                        }catch(Throwable t){}
-                        DypLog.i("UPDATE_SRC selfhost tag=" + tag);
+            // ---- 源 0：Gitee/GitHub raw version.json（主下发通道：改仓库文件即下发）----
+            String rawUrl = curStaticUrl(MainActivity.this);
+            String rawJs = isGitee(MainActivity.this)
+                    ? httpGetText(rawUrl, 9000, 11000)
+                    : ghGetText(rawUrl, 9000, 11000);
+            if(rawJs != null && rawJs.indexOf("tag") >= 0){
+                // 升级公告也走 raw 下发（老版本引导），只对旧版生效
+                checkUpgradeNotice(rawJs);
+                String rt = jget(rawJs, "tag");
+                if(rt != null && rt.length() > 0){
+                    tag = rt;
+                    name = jget(rawJs, "name");
+                    bodyTxt = jget(rawJs, "body");
+                    // Gitee 源优先 apk 字段，GitHub 源优先 apk_github，缺失时互相兜底
+                    String apkRaw = isGitee(MainActivity.this) ? jget(rawJs, "apk") : jget(rawJs, "apk_github");
+                    if(apkRaw == null || apkRaw.length() == 0) apkRaw = jget(rawJs, "apk");
+                    apkUrl = apkRaw;
+                    if(apkUrl != null && apkUrl.length() > 0){
+                        apkName = apkUrl.substring(apkUrl.lastIndexOf('/') + 1);
                     }
-                } else {
-                    why.append("selfhost_fail ");
+                    html = home + "/releases";
+                    // 强制更新标记：raw version.json 同样支持 force / min_version
+                    try{
+                        SharedPreferences.Editor ed = getSharedPreferences(SP, MODE_PRIVATE).edit();
+                        String mv = jnum(rawJs, "min_version");
+                        if(mv != null && mv.length() > 0){
+                            int mvi = (int) Double.parseDouble(mv);
+                            if(mvi > 0) ed.putInt(KEY_FORCE_MIN, mvi);
+                        }
+                        String fo = jnum(rawJs, "force");
+                        int nv = parseVer(rt);
+                        if(nv > 0 && fo != null
+                                && ("1".equals(fo) || "true".equalsIgnoreCase(fo))){
+                            ed.putBoolean("force_" + nv, true);
+                        }
+                        ed.apply();
+                        DypLog.i("UPDATE_FORCE_INFO raw force=" + fo + " min=" + mv);
+                    }catch(Throwable t){}
+                    DypLog.i("UPDATE_SRC raw tag=" + tag);
                 }
+            } else {
+                why.append("raw_fail ");
             }
 
             // ---- 源 1：API（Gitee 匿名常被限流 403；GitHub 匿名限 60 次/时）----
@@ -8719,7 +10683,7 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
                         q = body.indexOf("browser_download_url", q + 1);
                     }
                 } else {
-                    DypLog.i("UPDATE_SRC api_skip 已有更高版本 " + tag + " >= " + apiTag);
+                    DypLog.i("UPDATE_SRC api_skip 已有版本不低于API " + tag + " >= " + apiTag);
                 }
                 DypLog.i("UPDATE_SRC api(" + (useGitee ? "gitee" : "github") + ") tag=" + apiTag);
             } else {
@@ -8755,27 +10719,6 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
                 }
             }
 
-            // ---- 源 3：仓库内静态 version.json ----
-            if(tag == null || tag.length() == 0){
-                String stUrl = curStaticUrl(MainActivity.this);
-                String js = isGitee(MainActivity.this)
-                        ? httpGetText(stUrl, 9000, 11000)
-                        : ghGetText(stUrl, 9000, 11000);
-                if(js != null && js.indexOf("tag") >= 0){
-                    tag = jget(js, "tag");
-                    String nm = jget(js, "name");
-                    name = (nm != null && nm.length() > 0) ? nm : tag;
-                    bodyTxt = jget(js, "body");
-                    apkUrl = jget(js, "apk");
-                    if(apkUrl != null && apkUrl.length() > 0){
-                        apkName = apkUrl.substring(apkUrl.lastIndexOf('/') + 1);
-                    }
-                    html = home + "/releases";
-                    DypLog.i("UPDATE_SRC static tag=" + tag);
-                } else {
-                    why.append("static_fail ");
-                }
-            }
 
             final String fTag = tag, fHtml = html, fName = name, fBody = bodyTxt;
             final String fApk = (apkUrl == null) ? "" : apkUrl;
@@ -9238,13 +11181,14 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
             .setTitle(force ? "需要更新（强制）" : "发现新版本")
             .setMessage(m.toString())
             .setCancelable(!force)
-            .setPositiveButton(apkUrl.length() > 0 ? "立即更新" : "打开页面", new android.content.DialogInterface.OnClickListener(){
+            .setPositiveButton(force ? "立即更新" : "立即更新", new android.content.DialogInterface.OnClickListener(){
                 public void onClick(android.content.DialogInterface d, int w){
-                    if(apkUrl.length() > 0) downloadApk(apkUrl, apkName);
-                    else openUrl(html);
+                    // 直接跳浏览器打开下载页（飞鸡盘等网盘链接带验证/签名，App 内直下拿不到文件）
+                    String go = (apkUrl != null && apkUrl.length() > 0) ? apkUrl : html;
+                    DypLog.i("UPDATE_GOTO_BROWSER " + go);
+                    openUrl(go);
                 }
             });
-
         if(force){
             // 强制更新：只能选「立即更新」或退出，不给跳过
             b.setNegativeButton("退出", new android.content.DialogInterface.OnClickListener(){
@@ -9253,9 +11197,6 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
                 }
             });
         } else {
-            b.setNeutralButton("浏览器打开", new android.content.DialogInterface.OnClickListener(){
-                public void onClick(android.content.DialogInterface d, int w){ openUrl(html); }
-            });
             // 下个版本再提醒：记住当前最新版本号，下次更版前不再弹
             b.setNegativeButton("下个版本再提醒", new android.content.DialogInterface.OnClickListener(){
                 public void onClick(android.content.DialogInterface d, int w){
@@ -9402,14 +11343,25 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
         t = t.replaceAll("https?://\\S+", " ");
         t = t.replaceAll("www\\.\\S+", " ");
 
-        // 2) 去掉 emoji 与各类符号
+        // 1.5) 表情标记开关（设置「文件名去表情」，默认开）：
+        //      开 = 连 [微笑][捂脸] 这类方括号表情占位一起去掉；
+        //      关 = 保留 emoji 本体（只清非法字符），文件名带表情
+        boolean stripEmoji = UiPrefs.stripEmojiInName;
+        if(stripEmoji){
+            // 只删已知表情名占位，不误删 [合集] 这类有意义的方括号内容
+            t = t.replaceAll("\\[(呆无辜|黑脸|看|赞|鼓掌|笑哭|捂脸|比心|心|爱慕|害羞|微笑|大笑|调皮|灵机一动|奸笑|抠鼻|无奈|泪奔|大哭|思考|晕|吐|震惊|可爱|OK|不行|去|握手|抱拳|加油|强壮|送心|玫瑰|蛋糕|啤酒|咖啡|发怒|抓狂|翻白眼|耶|拳头|撇嘴|委屈|睡|酷|天使|魔鬼|惊吓|疑问|加一|庆祝|心碎|白眼|呲牙|舔屏|爱意|装傻|得意|惊呆|表情|话题|超话|音乐)\\]", " ");
+        }
+
+        // 2) 去掉 emoji 与各类符号（开关关时保留）
         //    \p{So}  = Symbol, other（★♥✅⚡ 以及大部分 emoji）
         //    \p{Cs}  = 代理对（emoji 本体常落在这里）
         //    \p{Cn}  = 未分配码位
         //    \p{Co}  = 私用区（部分 App 自定义表情）
         //    \uFE0F / \u200D = 变体选择符 / 零宽连接符（emoji 组合用）
-        t = t.replaceAll("[\\p{So}\\p{Cs}\\p{Cn}\\p{Co}]", "");
-        t = t.replaceAll("[\\uFE0F\\uFE0E\\u200D\\u20E3]", "");
+        if(stripEmoji){
+            t = t.replaceAll("[\\p{So}\\p{Cs}\\p{Cn}\\p{Co}]", "");
+            t = t.replaceAll("[\\uFE0F\\uFE0E\\u200D\\u20E3]", "");
+        }
 
         // 3) 去装饰性/特殊符号（中文标题里常见的花哨字符）
         t = t.replaceAll("[\\u2018\\u2019\\u201C\\u201D]", "");   // 弯引号
@@ -9447,9 +11399,28 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
         if(url == null) return false;
         String u = url.toLowerCase();
         if(u.contains("music.163.com") || u.contains("163cn.tv")) return true;
-        // 纯数字 ID 解析时 curUrl 可能存的是 ID
-        if(u.matches("\\d{6,}")) return true;
+        // 纯数字 ID 解析时 curUrl 可能存的是 ID（网易云 ID 10~14 位）
+        // 5~9 位是酷我、9~11 位可能是 Apple、15 位以上是汽水/抖音，不能误判成网易云
+        if(u.matches("\\d{10,14}")) return true;
         return false;
+    }
+
+    /** 汽水音乐域：分享域名 + 字节音频 CDN（365yg，mime_type=audio_*）。
+     *  豆包视频也走 365yg（mime_type=video_mp4），必须靠 mime_type 区分，
+     *  否则豆包视频会误判成汽水。 */
+    boolean isQishuiDomain(String url){
+        if(url == null) return false;
+        String u = url.toLowerCase();
+        if(u.contains("qishui.douyin.com") || u.contains("qishui.com")) return true;
+        if(u.contains("365yg.com") && u.contains("mime_type=audio")) return true;
+        return false;
+    }
+
+    /** 当前解析目标是否为音乐类平台（网易云 / 汽水 / QQ音乐 / 酷狗）。
+     *  纯数字/字母 ID 域名认不出，所以用 curIsXxx 标志兜底。 */
+    boolean isMusicPlatform(){
+        return isMusic163Domain(curUrl) || curIsQishui || curIsQqMusic
+            || curIsKgMusic || curIsKwMusic || curIsAmMusic;
     }
 
     /**
@@ -9797,7 +11768,66 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
 /** 内置的更新日志文案（随版本更新，与 CHANGELOG.md 保持同步） */
     static String changelogText(){
         return
-              "【v2.1.6】修复一些已知问题\n"
+              "【v2.2.0】纯本地直连 + 画质自选 + 外观自定义\n"
+             + "新增\n"
+             + "· 音乐搜索页：平台/API/自定义地址/音质切换，失败显示接口原因（设置入口）\n"
+             + "· 全新UI：底部悬浮导航+九套主题+功能点击触感（主题模式/主题色已移除）\n"
+             + "· QQ音乐、酷狗音乐、酷我音乐、汽水音乐解析\n"
+             + "· 全平台画质自选，不再默认最高清\n"
+             + "· 全局字体大小 + TTF/OTF 字体导入\n"
+             + "· 文件名去表情开关、实况转MP4带BGM开关\n"
+             + "· Instagram BGM 提取（视频/图片）\n"
+             + "· 抖音查看评论：操作栏新增评论按钮，跳转评论页\n"
+             + "修复\n"
+             + "· YouTube 解析不出直链\n"
+             + "· TikTok 实况图/主页/BGM\n"
+             + "· Instagram 图文/视频/主页，登录自动回解析页，新增清空Cookie\n"
+             + "· 微信视频号解析\n"
+             + "· 悬浮球贴边点击、返回键直接退出\n"
+             + "· 下载文件相册不显示（修复媒体库）\n"
+             + "· 列表/下载/历史页卡片跟随主题\n"
+             + "· 评论按钮显示/卡片主题/跳转修复\n"
+             + "变更\n"
+             + "· 移除服务器与内置代理，全部平台纯本地直连\n"
+             + "【v2.1.9】悬浮球剪贴板识别与自动下载\n"
+             + "新增\n"
+             + "· 悬浮球功能：点击悬浮球自动识别剪贴板链接，自动解析、自动下载，全程后台静默执行\n"
+             + "· 长按悬浮球弹出菜单：可输入链接、返回应用、关闭悬浮窗\n"
+             + "· 设置页新增「大额流量卡」入口，缺流量可看（作者恰饭）\n"
+             + "说明\n"
+             + "· 无需手动开启设置页的「识别剪贴板」\n"
+             + "· 剪贴板自动解析，解析后自动下载\n"
+             + "修复\n"
+             + "· 赞助页返回后顶部页签消失\n"
+             + "· 公众号图片下载后是「此图片来自微信公众平台」占位图，已修复为原图\n"
+             + "【v2.1.8】网易云歌手歌单与历史页增强\n"
+             + "新增\n"
+             + "· 网易云音乐：歌手主页、歌单、专辑解析，列表页逐首下载/看详情\n"
+             + "· 网易云音乐：音质直链与音频直链分卡\n"
+             + "· 短视频原声直链卡片，BGM 按钮改为提取创作原声\n"
+             + "· 历史页每条记录加删除按钮（可勾选同时删除本地文件）\n"
+             + "· 历史页 MP3 内置播放（与视频同一套画面与控制条）+ 缩略图\n"
+             + "· 解析页输入框右侧清空按钮\n"
+             + "修复\n"
+             + "· 历史页播过 MP3 后再播视频没画面\n"
+             + "· 图文/Live 图提取不到创作原声\n"
+             + "· 历史页 MP3 无法打开\n"
+             + "优化\n"
+             + "· 更新弹窗「立即更新」直接跳浏览器下载\n"
+             + "【v2.1.7】画质直链分档与背景音乐直链\n"
+             + "新增\n"
+             + "· 画质直链按档位分卡：720P/1080P/4K 等每档一条，可单独复制\n"
+             + "· 短视频背景音乐直链与标题\n"
+             + "· 网易云音乐音质直链分卡：无损/320K/192K/128K\n"
+             + "· Instagram 轮播图（多图）解析\n"
+             + "· 下载性能：同时下载数最高 64 个，单文件分片数可自选\n"
+             + "修复\n"
+             + "· 启动后几秒自动跳回解析页\n"
+             + "· 下载时偶发闪退（前台服务通知）\n"
+             + "· 分片数选择不生效\n"
+             + "优化\n"
+             + "· 网易云音乐加入支持平台清单\n"
+             + "【v2.1.6】修复一些已知问题\n"
               + "【v2.1.5】实况图导出方式可选\n"
              + "新增\n"
              + "· 实况图可选导出：实况照片 / 视频 MP4 / 动图 GIF\n"
@@ -9972,7 +12002,7 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
           + "　　　实况动轨走 PC 详情接口，需要「访客凭据」：\n"
           + "　　　　首次解析时自动后台获取（2-10 秒，静默无感）\n"
           + "　　　　也可在 设置 → 抖音访客凭据 里手动获取/重取\n"
-          + "　　　拿到凭据后走本地签名，不再依赖服务器\n\n"
+          + "　　　拿到凭据后走本地签名\n\n"
           + "【快手】\n"
           + "支持：✓ 视频解析  ✓ 图文解析  ✓ 单集解析\n"
           + "　　　✓ 独立音轨  ✓ 实况图（分享页下发动图轨道时）\n"
@@ -9981,16 +12011,16 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
           + "【TikTok】\n"
           + "支持：✓ 视频解析  ✓ 图文解析  ✓ 主页解析+批量下载\n"
           + "不支持：✗ 付费/私密视频\n"
-          + "方式：服务器中转（需机场代理出口）\n\n"
+          + "方式：本地 API 解析（走你自己的网络，需能连上 TikTok）\n\n"
           + "【X（推特）】\n"
           + "支持：✓ 视频解析  ✓ 图文解析  ✓ 多视频选择\n"
-          + "　　　✓ 主页列表  ✓ 外链卡片深挖\n"
+          + "　　　✓ 主页列表\n"
           + "不支持：✗ 私密账号\n"
-          + "方式：fxtwitter + syndication 双源，优先直连，失败再兜底服务器\n\n"
+          + "方式：fxtwitter + syndication 双源本地直连\n\n"
           + "【YouTube】\n"
           + "支持：✓ 视频解析（最高 4K）  ✓ 主页解析+批量下载\n"
           + "不支持：✗ 会员专享  ✗ 付费频道\n"
-          + "方式：服务器 yt-dlp 中转解析（po_token 校验只能在服务器过）\n\n"
+          + "方式：手机本地直连 InnerTube 接口\n\n"
 + "【B 站】\n"
            + "支持：✓ 视频解析（DASH，可到 1080P60/4K）  ✓ 合集(ugc_season)  ✓ 分P\n"
            + "　　　✓ 主页解析+批量下载  ✓ 纯 av号/BV号 直接输入  ✓ b23.tv 短链\n"
@@ -10029,6 +12059,10 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
            + "　⚠ 该功能依赖第三方公开接口，不逆向官方协议\n"
            + "　　受版权限制，部分歌曲无直链（会明确提示原因）\n"
            + "说明：聚合失败自动回落到本地解析，不影响正常使用\n\n"
+           + "【音乐】网易云 / QQ音乐 / 酷狗 / 酷我 / 汽水 / Apple Music\n"
+           + "支持：✓ 单曲解析下载  ✓ BGM 提取\n"
+           + "【微信视频号】\n"
+           + "支持：✓ 视频解析下载\n"
            + "【通用】\n"
            + "· 只解析公开分享页，不解密加密内容，不存储账号信息。\n"
            + "· 文件名前缀：dy_抖音 ks_快手 tt_TikTok x_X yt_YouTube bl_B站 ins_IG\n"
@@ -10065,9 +12099,6 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
         android.app.AlertDialog dlg = dypDlg()
             .setTitle("平台支持说明")
             .setView(sv)
-            .setPositiveButton("代理设置", new android.content.DialogInterface.OnClickListener(){
-                public void onClick(android.content.DialogInterface d, int w){ showProxyDialog(); }
-            })
             .setNegativeButton("关闭", null)
             .create();
         dlg.show();
@@ -10080,13 +12111,7 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
     }
 
     /** 当前这条 URL 的代理指纹：开关状态变化要重建播放器 */
-    String proxyCacheKey(String url){
-        try{
-            SharedPreferences p = getSharedPreferences(SP, MODE_PRIVATE);
-            boolean on = p.getBoolean(KEY_PROXY_ON, false);
-            return on ? "builtin" : "off";
-        }catch(Throwable t){ return "err"; }
-    }
+    String proxyCacheKey(String url){ return "direct"; }
 
     /** ExoPlayer 走代理用的 DataSource：用标准 HttpURLConnection 带 Proxy 拉流 */
     static class ProxyHttpDataSource implements androidx.media3.datasource.DataSource {
@@ -10454,66 +12479,6 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
         dlg.show();
     }
 
-    /** 代理设置弹窗：只有一个「内置代理」开关（= 服务器中转），默认关 */
-    void showProxyDialog(){
-        curDark = isDarkMode();   // 同步主题
-        SharedPreferences p = getSharedPreferences(SP, MODE_PRIVATE);
-        boolean on = p.getBoolean(KEY_PROXY_ON, false);
-
-        int bgDlg = curDark ? 0xFF17191F : 0xFFFFFFFF;
-        int textDlg = curDark ? 0xFFE6E8EE : 0xFF1A1A1F;
-        int subDlg = curDark ? 0xFF9AA0AC : 0xFF6B6F7A;
-
-        LinearLayout wrap = new LinearLayout(this);
-        wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setBackgroundColor(bgDlg);
-        wrap.setPadding(dp(20), dp(16), dp(20), dp(12));
-
-        // 只有一个开关：内置代理（服务器中转）
-        final CheckBox cbOn = new CheckBox(this);
-        cbOn.setText("启用内置代理");
-        cbOn.setChecked(on);
-        cbOn.setTextColor(textDlg);
-        cbOn.setTextSize(15);
-        wrap.addView(cbOn);
-
-        TextView tip = new TextView(this);
-        tip.setText("内置代理 = 海外平台（TikTok/X/YouTube/IG）走我们的服务器中转。\n"
-                  + "打开后不烧你自己代理的流量，但受服务器带宽限制。\n"
-                  + "关闭后：海外平台全部直连，你自己挂的代理 / TUN 会自动生效，App 不干预。");
-        tip.setTextSize(12);
-        tip.setTextColor(subDlg);
-        tip.setLineSpacing(dp(2), 1f);
-        tip.setPadding(0, dp(10), 0, dp(4));
-        wrap.addView(tip);
-
-        android.app.AlertDialog dlg = dypDlg()
-            .setTitle("代理设置")
-            .setView(wrap)
-            .setPositiveButton("保存", null)
-            .setNegativeButton("取消", null)
-            .create();
-
-        dlg.setOnShowListener(new android.content.DialogInterface.OnShowListener(){
-            public void onShow(android.content.DialogInterface d){
-                dlg.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(
-                    new View.OnClickListener(){ public void onClick(View vv){
-                        getSharedPreferences(SP, MODE_PRIVATE).edit()
-                            .putBoolean(KEY_PROXY_ON, cbOn.isChecked())
-                            .apply();
-                        Toast.makeText(MainActivity.this,
-                            cbOn.isChecked() ? "内置代理已开启（海外走服务器中转）" : "内置代理已关闭（全部直连）",
-                            Toast.LENGTH_SHORT).show();
-                        dlg.dismiss();
-                    }});
-            }});
-        try{
-            android.view.Window win = dlg.getWindow();
-            if(win != null) win.setBackgroundDrawable(makeRoundRect(bgDlg, curDark ? 0xFF2B2F39 : 0xFFE3E5EA, 16));
-        }catch(Throwable t){}
-        dlg.show();
-    }
-
     /**
      * 说明为什么 App 内抓不到 UIFID_TEMP。
      * 结论来自实测（2026-10-21）：
@@ -10537,71 +12502,6 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
           + "UIFID_TEMP 是抖音给访客发的临时身份标识，"
           + "实况照片的动图轨接口要求它。只存在本机，不上传。";
         showLongTextDialog("访客凭据说明", txt, null, null);
-    }
-
-    /** 服务器地址弹窗：只含服务器地址（其他设置项都在设置页独立入口） */
-    void showSettings(){
-        SharedPreferences p = getSharedPreferences(SP, MODE_PRIVATE);
-        curDark = isDarkMode();   // 同步主题
-
-        int bgDlg     = curDark ? 0xFF17191F : 0xFFFFFFFF;
-        int textDlg   = curDark ? 0xFFE6E8EE : 0xFF1A1A1F;
-        int subDlg    = curDark ? 0xFF9AA0AC : 0xFF6B6F7A;
-
-        LinearLayout wrap = new LinearLayout(this);
-        wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setBackgroundColor(bgDlg);
-        wrap.setPadding(dp(20), dp(16), dp(20), dp(12));
-
-        TextView tip = new TextView(this);
-        tip.setText("默认使用内置服务器；留空恢复内置地址。\n自建就填你的地址：http://1.2.3.4:8080");
-        tip.setTextSize(12);
-        tip.setTextColor(subDlg);
-        tip.setLineSpacing(dp(3), 1f);
-        wrap.addView(tip);
-
-        final EditText etSrv = new EditText(this);
-        styleInput(etSrv);
-        // 用户没自填过（用内置）时不显示内置地址，只提示"已启用"；内置地址不暴露给用户
-        String savedSrv = p.getString(KEY_DYP_SRV, "");
-        if(savedSrv != null && savedSrv.length() > 0){
-            etSrv.setText(savedSrv);
-        }
-        etSrv.setHint(savedSrv != null && savedSrv.length() > 0
-                ? "http://1.2.3.4:8080"
-                : "内置服务器已启用（留空保持默认）");
-        etSrv.setTextSize(14);
-        etSrv.setTextColor(textDlg);
-        etSrv.setHintTextColor(subDlg);
-        etSrv.setSingleLine(true);
-        LinearLayout.LayoutParams lpSrv = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lpSrv.topMargin = dp(10);
-        wrap.addView(etSrv, lpSrv);
-
-        android.app.AlertDialog dlg = dypDlg()
-            .setTitle("服务器地址")
-            .setView(wrap)
-            .setPositiveButton("保存", null)
-            .setNegativeButton("取消", null)
-            .create();
-        dlg.show();
-        dlg.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(
-            new View.OnClickListener(){ public void onClick(View vv){
-                String srvAddr = etSrv.getText().toString().trim();
-                if(srvAddr.endsWith("/")) srvAddr = srvAddr.substring(0, srvAddr.length() - 1);
-                // 空 = 恢复内置默认地址
-                if(srvAddr.length() == 0)
-                    getSharedPreferences(SP, MODE_PRIVATE).edit().remove(KEY_DYP_SRV).apply();
-                else
-                    getSharedPreferences(SP, MODE_PRIVATE).edit().putString(KEY_DYP_SRV, srvAddr).apply();
-                Toast.makeText(MainActivity.this, "服务器地址已保存", Toast.LENGTH_SHORT).show();
-                dlg.dismiss();
-            }});
-        try{
-            android.view.Window win = dlg.getWindow();
-            if(win != null) win.setBackgroundDrawable(makeRoundRect(bgDlg, curDark ? 0xFF2B2F39 : 0xFFE3E5EA, 16));
-        }catch(Throwable t){}
     }
 
     /** 保存路径设置：去尾斜杠；空 = 移除 key */
@@ -10635,6 +12535,7 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
     static final int LOG_MAX = 400;
 
     void appLog(String tag, String msg){
+        msg = DypLog.scrubMedia(msg);
         String line = new java.text.SimpleDateFormat("MM-dd HH:mm:ss", Locale.US)
                 .format(new java.util.Date()) + " [" + tag + "] " + msg;
         synchronized(logBuf){
@@ -10722,57 +12623,6 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
 
 
     class Bridge {
-        @JavascriptInterface
-        public void onSphTap(final String n){
-            DypLog.i("SPH_TAP done=" + n);
-        }
-        @JavascriptInterface
-        public void onSphProbe(final String json){
-            DypLog.i("SPH_PROBE " + (json == null ? "null" : json.substring(0, Math.min(600, json.length()))));
-            h.post(new Runnable(){ public void run(){
-                try{ sphRender(json); }catch(Throwable t){ DypLog.i("SPH_RENDER_ERR " + t); }
-            }});
-        }
-        @JavascriptInterface
-        public void onYtData(final String data){
-            h.post(new Runnable(){ public void run(){
-                DypLog.i("YT_BRIDGE " + (data == null ? "null" : data.substring(0, Math.min(120, data.length()))));
-                if(data == null || data.length() < 10) return;
-                try{
-                    String[] parts = data.split("@@YT@@", 7);
-                    if(parts.length < 6) return;
-                    final String vurl = parts[0];
-                    final String aurl = parts[1];
-                    final String title = parts[2];
-                    final String author = parts[3];
-                    final String dur = parts[4];
-                    final String cover = parts[5];
-                    if(vurl.length() == 0) return;
-                    webDone = true;
-                    StringBuilder sb = new StringBuilder();
-                    sb.append("{");
-                    if(title.length() > 0 && !"null".equals(title))
-                        sb.append("\"i_desc\":\"").append(YtParser.YtVideo.esc(title)).append("\",");
-                    if(author.length() > 0 && !"null".equals(author))
-                        sb.append("\"i_author\":\"").append(YtParser.YtVideo.esc(author)).append("\",");
-                    if(dur.length() > 0 && !"0".equals(dur) && !"null".equals(dur))
-                        sb.append("\"i_dur\":\"").append(dur).append("\",");
-                    if(cover.length() > 0 && !"null".equals(cover))
-                        sb.append("\"i_cover\":\"").append(YtParser.YtVideo.esc(cover)).append("\",");
-                    sb.append("\"i_platform\":\"YouTube\",");
-                    sb.append("\"i_play\":\"").append(YtParser.YtVideo.esc(vurl)).append("\"");
-                    if(aurl.length() > 0)
-                        sb.append(",\"i_audio\":\"").append(YtParser.YtVideo.esc(aurl)).append("\"");
-                    sb.append("}");
-                    String rr = sb.toString();
-                    DypLog.i("RESULT_BEGIN\n" + rr + "\nRESULT_END");
-                    curAudio = aurl;
-                    o(rr);
-                    s("完成(YouTube)");
-                    web.setVisibility(View.GONE);
-                }catch(Throwable t){ DypLog.i("YT_BRIDGE_ERR " + t); }
-            }});
-        }
         @JavascriptInterface
         public void onResult(final String json){
             h.post(new Runnable(){ public void run(){
@@ -10915,14 +12765,20 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
                         final String tag = pendingAutoDlTag;
                         pendingAutoDlTag = "";
                         pendingAutoDlIdx = -1;
-                        enqueueDownload(dl, tag, "mp4", "视频");
+                        // 平台按当前解析目标判；标题带当前描述
+                        String pNow = platOf(curUrl == null ? dl : curUrl);
+                        String ti = (curDesc != null) ? curDesc : "";
+                        enqueueDownloadPlat(dl, tag, "mp4", "视频", "", pNow, curId, "", ti);
                         showHintToast("已加入下载队列：" + tag);
                         s("已加入下载队列：" + tag);
                         batchDlOk++;
                         // 直链有时效（约 5~10 分钟），不能等全部解析完再下。
                         // 解析够 conc 条就启动队列，之后边解析边补充，
                         // 既能并发拉满，又不会让早解析出的直链过期。
-                        if(!batchDlKicked && batchDlOk >= dlConcurrency()){
+                        // 并发设很大（64）时仍最多等 8 条就启动，防止直链过期。
+                        int kickAt = dlConcurrency();
+                        if(kickAt > 8) kickAt = 8;
+                        if(!batchDlKicked && batchDlOk >= kickAt){
                             batchDlKicked = true;
                             int q;
                             synchronized(downloadQueue){ q = downloadQueue.size(); }
@@ -10960,6 +12816,16 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
         @JavascriptInterface
         public void onProfileData(final String body){
             onProfileDataFromWeb(body);
+        }
+
+        @JavascriptInterface
+        public void onTtLive(final String body){
+            onTtLiveFromWeb(body);
+        }
+
+        @JavascriptInterface
+        public void onInsWeb(final String body){
+            onInsWebFromWeb(body);
         }
 
         @JavascriptInterface
@@ -11020,6 +12886,203 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
         return false;
     }
 
+
+    volatile boolean ttLiveWebPending = false;
+
+    /** 网页抓到的 TikTok 实况动轨（不走第三方 API） */
+    void onTtLiveFromWeb(final String body){
+        DypLog.i("TT_LIVE_WEB " + (body == null ? "null" : body.substring(0, Math.min(200, body.length()))));
+        if(!ttLiveWebPending) return;
+        ttLiveWebPending = false;
+        h.post(new Runnable(){ public void run(){
+            try{
+                Object root = new JP(body).parse();
+                if(root instanceof java.util.List){
+                    java.util.List arr = (java.util.List) root;
+                    if(!arr.isEmpty()){
+                        dynUrls.clear();
+                        for(int i = 0; i < imgUrls.size(); i++){
+                            String d = i < arr.size() ? gs(arr.get(i)) : "";
+                            dynUrls.add(d.startsWith("http") ? d : "");
+                        }
+                    }
+                }
+            }catch(Throwable t){ DypLog.i("TT_LIVE_WEB_ERR " + t); }
+            try{ web.setVisibility(View.GONE); }catch(Throwable t){}
+            doDownload();
+        }});
+    }
+
+    /** 打开 TikTok 图集页，用 JS 抓页面里的实况预览视频地址 */
+    void startTtLiveWebCapture(final String url){
+        ttLiveWebPending = true;
+        s("网页抓取实况动轨…");
+        setupWebView();
+        web.setVisibility(View.VISIBLE);
+        web.loadUrl(url);
+        final String js = "(function(){var n=0;function grab(){n++;"
+            + "var out=[];var seen={};"
+            + "var vs=document.querySelectorAll('video');"
+            + "for(var i=0;i<vs.length;i++){var u=vs[i].currentSrc||vs[i].src||'';"
+            + "if(u.indexOf('http')===0&&!seen[u]){seen[u]=1;out.push(u);}}"
+            + "var ss=document.querySelectorAll('video source');"
+            + "for(var j=0;j<ss.length;j++){var u2=ss[j].src||'';"
+            + "if(u2.indexOf('http')===0&&!seen[u2]){seen[u2]=1;out.push(u2);}}"
+            + "if(out.length||n>=24){try{window.DyBridge.onTtLive(JSON.stringify(out));}catch(e){}return;}"
+            + "setTimeout(grab,600);}setTimeout(grab,1200);})();";
+        for(int i = 1; i <= 4; i++){
+            h.postDelayed(new Runnable(){ public void run(){
+                if(ttLiveWebPending){
+                    try{ web.evaluateJavascript(js, null); }catch(Throwable t){}
+                }
+            }}, i * 2500L);
+        }
+        h.postDelayed(new Runnable(){ public void run(){
+            if(ttLiveWebPending){
+                ttLiveWebPending = false;
+                DypLog.i("TT_LIVE_WEB_TIMEOUT");
+                try{ web.setVisibility(View.GONE); }catch(Throwable t){}
+                doDownload();
+            }
+        }}, 20000);
+    }
+
+
+    volatile boolean insWebPending = false;
+    volatile String insWebMp4 = "";
+    final java.util.List<String> insWebMp4s = new java.util.ArrayList<String>();
+    volatile String insWebAudio = "";
+    InsParser.InsMedia insWebFallback;
+    String insWebUrl = "";
+
+    /** IG 网页抓取：API 拿不到时打开作品页抓 video/大图 */
+    void startInsWebCapture(final String url, InsParser.InsMedia fallback){
+        insWebPending = true;
+        insWebMp4 = "";
+        insWebAudio = "";
+        synchronized(insWebMp4s){ insWebMp4s.clear(); }
+        insWebFallback = fallback;
+        insWebUrl = url;
+        s("网页抓取 Instagram…");
+        setupWebView();
+        injectInsCookiesToWebView();
+        web.setVisibility(View.VISIBLE);
+        web.loadUrl(url);
+        final String js = "(function(){var n=0;function grab(){n++;"
+            + "var out={v:'',imgs:[],cover:''};var seen={};"
+            + "var vs=document.querySelectorAll('video');"
+            + "for(var i=0;i<vs.length;i++){var u=vs[i].currentSrc||vs[i].src||'';"
+            + "if(u.indexOf('http')===0){out.v=u;break;}}"
+            + "var ims=document.querySelectorAll('img');"
+            + "for(var j=0;j<ims.length;j++){var im=ims[j];"
+            + "var cand=im.src||'';var ss=im.srcset||'';"
+            + "if(ss){var parts=ss.split(',');var bw=0;"
+            + "for(var k=0;k<parts.length;k++){var pp=parts[k].trim().split(/\\s+/);"
+            + "var w=pp[1]?parseInt(pp[1]):0;if(w>=bw&&pp[0]){bw=w;cand=pp[0];}}}"
+            + "if(cand.indexOf('scontent')>=0&&cand.indexOf('http')===0&&!seen[cand]"
+            + "&&cand.indexOf('s150x150')<0&&cand.indexOf('s320x320')<0"
+            + "&&(im.naturalWidth===0||im.naturalWidth>300)){"
+            + "seen[cand]=1;out.imgs.push(cand);}}"
+            + "if(n===4){try{var vv=document.querySelector('video');if(vv)vv.click();}catch(e){}}"
+            + "if((out.v&&n>=3)||(out.imgs.length>=1&&n>=10)||n>=24){"
+            + "try{window.DyBridge.onInsWeb(JSON.stringify(out));}catch(e){}return;}"
+            + "setTimeout(grab,700);}setTimeout(grab,1500);})();";
+        for(int i = 1; i <= 4; i++){
+            h.postDelayed(new Runnable(){ public void run(){
+                if(insWebPending){
+                    try{ web.evaluateJavascript(js, null); }catch(Throwable t){}
+                }
+            }}, i * 3000L);
+        }
+        h.postDelayed(new Runnable(){ public void run(){
+            if(insWebPending){
+                insWebPending = false;
+                DypLog.i("INS_WEB_TIMEOUT");
+                try{ web.setVisibility(View.GONE); }catch(Throwable t){}
+                finishInsWeb(insWebFallback);
+            }
+        }}, 22000);
+    }
+
+    void onInsWebFromWeb(final String body){
+        DypLog.i("INS_WEB " + (body == null ? "null" : body.substring(0, Math.min(220, body.length()))));
+        if(!insWebPending) return;
+        insWebPending = false;
+        h.post(new Runnable(){ public void run(){
+            InsParser.InsMedia v = insWebFallback;
+            try{
+                Object root = new JP(body).parse();
+                if(root instanceof java.util.Map){
+                    java.util.Map m = (java.util.Map) root;
+                    String vid = gs(m.get("v"));
+                    if(vid.length() == 0 && insWebMp4.length() > 0) vid = insWebMp4;
+                    Object imObj = m.get("imgs");
+                    java.util.List<String> imgs = new java.util.ArrayList<String>();
+                    if(imObj instanceof java.util.List){
+                        for(Object o : (java.util.List) imObj){
+                            String u = gs(o);
+                            if(u.startsWith("http") && !u.contains("t51.2885-19"))
+                                imgs.add(u);
+                        }
+                    }
+                    if(v == null) v = new InsParser.InsMedia();
+                    if(vid.startsWith("http")){
+                        v.mediaUrl = vid;
+                        if(insWebAudio.length() > 0){
+                            v.audioUrl = insWebAudio;
+                            if(v.musicUrl == null || v.musicUrl.length() == 0){
+                                v.musicUrl = insWebAudio;
+                                v.musicTitle = "Instagram 音轨";
+                            }
+                        }
+                        synchronized(insWebMp4s){
+                            if(insWebMp4s.size() > 1 && v.gears.isEmpty()){
+                                for(int gi = 0; gi < insWebMp4s.size(); gi++){
+                                    v.gears.add(new String[]{"档位" + (gi + 1),
+                                        insWebMp4s.get(gi), "0", "0"});
+                                }
+                            }
+                        }
+                        v.isVideo = true;
+                        v.images = "";
+                        if(!imgs.isEmpty()) v.coverUrl = imgs.get(0);
+                        v.local = true;
+                    } else if(!imgs.isEmpty()){
+                        if(insWebAudio.length() > 0
+                                && (v.musicUrl == null || v.musicUrl.length() == 0)){
+                            v.musicUrl = insWebAudio;
+                            v.musicTitle = "Instagram 音轨";
+                        }
+                        v.isVideo = false;
+                        v.mediaUrl = imgs.get(0);
+                        v.coverUrl = imgs.get(0);
+                        StringBuilder sb = new StringBuilder();
+                        for(String u : imgs){
+                            if(sb.length() > 0) sb.append('|');
+                            sb.append(u);
+                        }
+                        v.images = sb.toString();
+                        v.local = true;
+                    }
+                }
+            }catch(Throwable t){ DypLog.i("INS_WEB_ERR " + t); }
+            try{ web.setVisibility(View.GONE); }catch(Throwable t){}
+            finishInsWeb(v);
+        }});
+    }
+
+    void finishInsWeb(final InsParser.InsMedia v){
+        if(v != null && v.ok()){
+            webDone = true;
+            String r = render(InsParser.toResultJson(v));
+            o(r);
+            s(v.isVideo ? "完成(IG 视频) · 网页抓取" : "完成(IG 图文) · 网页抓取");
+        } else {
+            s("Instagram 解析失败");
+            showHintToast("IG 解析失败，请确认已登录 Instagram");
+        }
+    }
+
     /** 主页 WebView 收集模式：页面发列表请求时，把响应体送回来（Bridge 已闭，这里拆成独立入口） */
     void onProfileDataFromWeb(final String body){
         if(!profileMode) return;
@@ -11033,7 +13096,7 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
         // 但签名翻页拿到的 aweme/post 是壳数据（play_addr 全是背景音乐 mp3），
         // 真视频直链只有 WebView 拿得到。所以现在反向：WebView 的数据优先收，
         // 只有「签名翻页已经拿到了结果」并且「WebView 这份明显更少」时才丢弃。
-        if(dyProfileSignedOwned && body != null && body.indexOf("aweme_list") >= 0){
+        if(!dyManualCollect && dyProfileSignedOwned && body != null && body.indexOf("aweme_list") >= 0){
             int have;
             synchronized(profileCollected){ have = profileCollected.size(); }
             // 签名翻页已经在跑、而且已经有结果了 → 这份重复，丢掉
@@ -11045,6 +13108,16 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
         }
         new Thread(new Runnable(){ public void run(){
             parseProfileBody(body);
+            // 手动采集模式：每收到一页就刷新操作条上的条数
+            if(dyManualCollect){
+                final int nn;
+                synchronized(profileCollected){ nn = profileCollected.size(); }
+                h.post(new Runnable(){ public void run(){
+                    if(dyBarStatus != null){
+                        dyBarStatus.setText("已收集 " + nn + " 条 · 继续下滑加载更多");
+                    }
+                }});
+            }
         }}).start();
     }
 
@@ -11099,7 +13172,8 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
         // startProfileWebView 这条路补一个通用滚动，让页面自己加载更多。
         // 抖音不会走到这里（它走 enterProfileMode），所以不会重复注入。
         final String lowU = (url == null) ? "" : url.toLowerCase();
-        if(lowU.contains("tiktok.com") || lowU.contains("kuaishou.com")){
+        if(lowU.contains("tiktok.com") || lowU.contains("kuaishou.com")
+                || lowU.contains("instagram.com")){
             h.postDelayed(new Runnable(){ public void run(){
                 if(!profileMode) return;
                 startGenericProfileScroll();
@@ -11127,7 +13201,9 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
             + "    var e=document.scrollingElement||document.documentElement;"
             + "    var h=e?e.scrollHeight:0;"
             + "    if(e){e.scrollTop=e.scrollHeight;}"
-            + "    var li=document.querySelectorAll('[data-e2e=\"user-post-item\"],a[href*=\"/video/\"],a[href*=\"/photo/\"]');"
+            + "    var li=document.querySelectorAll('[data-e2e=\"user-post-item\"],a[href*=\"/video/\"],a[href*=\"/photo/\"],a[href*=\"/reel/\"],a[href*=\"/p/\"]');"
+            + "    try{var out=[];var seen={};for(var i=0;i<li.length;i++){var a=li[i].tagName==='A'?li[i]:li[i].querySelector('a');if(!a||!a.href)continue;var href=a.href.split('?')[0];if(seen[href])continue;seen[href]=1;var im=a.querySelector('img');out.push({url:href,cover:im?(im.src||''):'' ,title:(im&&im.alt)?im.alt:''});}"
+            + "    if(out.length)window.DyBridge.onProfileData(JSON.stringify({__domProfileItems:out}));}catch(err){}"
             + "    try{window.DyBridge.onDiag(JSON.stringify({gen:n,h:h,items:li.length}));}catch(err){}"
             + "    if(h===lastH){same++;}else{same=0;lastH=h;}"
             + "    if(n>120){window.__dyStopScroll=true;clearInterval(window.__dyScrollTimer);}"
@@ -11138,6 +13214,170 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
     }
 
     /** 停止收集（模式退出时调用；不 stopLoading——后面可能紧跟新的 loadUrl） */
+    // ================= 主页手动翻页采集模式 =================
+    // 为什么要有这个模式：
+    //   抖音主页的作品列表靠页面自己滚动分页，而 WebView 被塞进 1x1 占位时，
+    //   虚拟列表判定「离底部还很远」，永远不请求下一页；
+    //   而自建签名翻页第 2 页必被服务端拒成 {"status_code":0}，
+    //   连续重试还会把账号打成「登录态掉线」。
+    //   所以改成：把主页真正铺到屏幕上，让用户自己滑几下（页面自己翻页、自己签名），
+    //   我们旁路拦截每一页的 aweme_list，用户点「完成」时统一出结果。
+    volatile boolean dyManualCollect = false;
+    TextView dyBarCollect = null;
+
+    void startDyManualCollect(String url){
+        DypLog.i("DYMANUAL_START " + (url == null ? "" : url.substring(0, Math.min(120, url.length()))));
+        dyManualCollect = true;
+        profileMode = true;
+        profileAutoConfirmed = true;      // 手动模式下不再弹确认框
+        bigParseAlready = true;
+        dyProfileRenderLocked = false;
+        dyProfileSignedOwned = true;      // 阻止自动签名翻页接管（会触发风控）
+        dyProfileDoneSecUid = "";
+        dyWebReqUrl = "";
+        dyProfileMoreHintShown = true;    // 不弹「只解析到 N 条」提示
+        webDone = false;
+        synchronized(profileCollected){ profileCollected.clear(); }
+        synchronized(profileSeen){ profileSeen.clear(); }
+        profilePage = 0;
+        curDark = isDarkMode();
+        setupWebView();
+        try{
+            pageParse.setVisibility(View.GONE);
+            web.setLayoutParams(new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        }catch(Throwable t){}
+        web.setVisibility(View.VISIBLE);
+        web.bringToFront();
+        try{
+            WebSettings ws = web.getSettings();
+            // 用真实 Android UA：页面自己算签名时 navigator 与 UA 自洽，第 2 页才不会被拒
+            ws.setUserAgentString("Mozilla/5.0 (Linux; Android 12; Pixel 5) AppleWebKit/537.36 "
+                    + "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36");
+            if(android.os.Build.VERSION.SDK_INT >= 29) ws.setForceDark(WebSettings.FORCE_DARK_OFF);
+            if(android.os.Build.VERSION.SDK_INT >= 33) ws.setAlgorithmicDarkeningAllowed(false);
+        }catch(Throwable t){}
+        // 注入 hook（收集 aweme_list 响应）
+        try{ web.evaluateJavascript(PROFILE_HOOK_JS, null); }catch(Throwable t){}
+        showDyCollectBar();
+        s("请向下滑动页面加载更多作品，加载完点右上角「完成」");
+        String sec = extractSecUid(url);
+        if(sec != null && sec.length() > 10){
+            web.loadUrl("https://www.douyin.com/user/" + sec);
+        } else {
+            web.loadUrl(url);
+        }
+        // 页面加载完后再补一次 hook（onPageStarted 里也会注入）
+        h.postDelayed(new Runnable(){ public void run(){
+            if(!dyManualCollect) return;
+            try{ web.evaluateJavascript(PROFILE_HOOK_JS, null); }catch(Throwable t){}
+        }}, 3000);
+    }
+
+    void showDyCollectBar(){
+        try{
+            if(dyBarCollect != null && dyBarCollect.getParent() != null) return;
+            android.view.ViewGroup host = (web == null) ? null
+                    : (web.getParent() instanceof android.view.ViewGroup
+                        ? (android.view.ViewGroup) web.getParent() : null);
+            if(host == null) return;
+            LinearLayout bar = new LinearLayout(this);
+            bar.setOrientation(LinearLayout.HORIZONTAL);
+            bar.setBackgroundColor(curDark ? 0xEE22262E : 0xEEFFFFFF);
+            bar.setPadding(dp(12), dp(8), dp(8), dp(8));
+            bar.setId(900005);
+            dyBarStatus = new TextView(this);
+            dyBarStatus.setTextSize(12);
+            dyBarStatus.setTextColor(curDark ? 0xFFB8BEC9 : 0xFF4B5563);
+            dyBarStatus.setText("已收集 0 条 · 往下滑加载更多");
+            bar.addView(dyBarStatus, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            dyBarCollect = new android.widget.Button(this);
+            dyBarCollect.setText("完成");
+            dyBarCollect.setTextSize(13);
+            dyBarCollect.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
+                finishDyManualCollect();
+            }});
+            bar.addView(dyBarCollect);
+            android.widget.Button cancel = new android.widget.Button(this);
+            cancel.setText("取消");
+            cancel.setTextSize(13);
+            cancel.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
+                hideDyCollectBar();
+                dyManualCollect = false;
+                profileMode = false;
+                try{
+                    web.loadUrl("about:blank");
+                    web.setVisibility(View.GONE);
+                    web.setLayoutParams(new LinearLayout.LayoutParams(1, 1));
+                    pageParse.setVisibility(View.VISIBLE);
+                }catch(Throwable t){}
+                s("已取消主页采集");
+            }});
+            bar.addView(cancel);
+            android.view.ViewGroup.LayoutParams flp;
+            if(host instanceof android.widget.FrameLayout){
+                android.widget.FrameLayout.LayoutParams p = new android.widget.FrameLayout.LayoutParams(
+                        android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                        android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
+                p.gravity = android.view.Gravity.TOP;
+                flp = p;
+            } else if(host instanceof LinearLayout){
+                flp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+            } else {
+                flp = new android.view.ViewGroup.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+            }
+            host.addView(bar, flp);
+            bar.bringToFront();
+        }catch(Throwable t){ DypLog.i("DYMANUAL_BAR_ERR " + t); }
+    }
+
+    void hideDyCollectBar(){
+        try{
+            if(dyBarCollect != null && dyBarCollect.getParent() instanceof android.view.ViewGroup){
+                ((android.view.ViewGroup) dyBarCollect.getParent().getParent()).removeView(
+                        (View) dyBarCollect.getParent());
+            }
+        }catch(Throwable t){}
+        dyBarCollect = null;
+    }
+
+    void finishDyManualCollect(){
+        int n;
+        synchronized(profileCollected){ n = profileCollected.size(); }
+        DypLog.i("DYMANUAL_DONE n=" + n);
+        dyManualCollect = false;
+        hideDyCollectBar();
+        // 收网页，回到解析页并渲染结果
+        try{
+            web.evaluateJavascript("try{window.__dyStopScroll=true;}catch(e){}", null);
+            web.loadUrl("about:blank");
+            web.setVisibility(View.GONE);
+            web.setLayoutParams(new LinearLayout.LayoutParams(1, 1));
+        }catch(Throwable t){}
+        try{ if(pageParse != null) pageParse.setVisibility(View.VISIBLE); }catch(Throwable t){}
+        if(n <= 0){
+            profileMode = false;
+            webDone = true;
+            s("没收到作品，请重试并往下滑一下");
+            showHintToast("没收到作品");
+            return;
+        }
+        // 保持 profileMode=true 让 scheduleProfileRender 生效，渲染后再退出
+        scheduleProfileRender();
+        h.postDelayed(new Runnable(){ public void run(){
+            webDone = true;
+            profileMode = false;
+            switchTab(1);
+            s("主页采集完成 · " + n + " 条");
+            showHintToast("已收集 " + n + " 条作品");
+        }}, 1500);
+    }
+
     void stopProfileMode(){
         profileMode = false;
         if(web != null){
@@ -11269,8 +13509,11 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
                 return;
             }
             h.post(new Runnable(){ public void run(){
-                enqueueDownload(fin, pendingDetailTag, finImg ? "jpg" : "mp4",
-                        finImg ? "图片" : "视频");
+                // 平台按当前解析链路判；稳定 id 用 pendingDetailId；标题带上当前描述
+                String pNow = platOf(curUrl == null ? fin : curUrl);
+                String ti = (curDesc != null) ? curDesc : "";
+                enqueueDownloadPlat(fin, pendingDetailTag, finImg ? "jpg" : "mp4",
+                        finImg ? "图片" : "视频", "", pNow, pendingDetailId, "", ti);
                 s("已加入下载队列：" + pendingDetailTag);
                 showHintToast("已加入下载队列");
             }});
@@ -11284,6 +13527,10 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
     void parseProfileBody(final String body){
         try{
             Object root = new JP(body).parse();
+            if(body.indexOf("__domProfileItems") >= 0){
+                parseDomProfileItems(root);
+                return;
+            }
             // 平台判定：按内容特征
             if(body.indexOf("aweme_list") >= 0){
                 // 临时诊断：确认分页字段
@@ -11321,6 +13568,55 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
             }
         }catch(Throwable t){
             DypLog.i("PROFILE_PARSE_ERR " + t);
+        }
+    }
+
+
+    /** 主页 DOM 抓取兜底：页面渲染出的作品链接（TikTok / IG），不依赖接口 hook */
+    void parseDomProfileItems(Object root){
+        try{
+            if(!(root instanceof Map)) return;
+            Object arr = get((Map) root, "__domProfileItems");
+            if(!(arr instanceof List)) return;
+            int added = 0;
+            for(Object o : (List) arr){
+                if(!(o instanceof Map)) continue;
+                Map m = (Map) o;
+                String url = gs(get(m, "url"));
+                if(url.length() == 0) continue;
+                ProfileParser.ProfileItem pi = new ProfileParser.ProfileItem();
+                if(url.contains("tiktok.com")){
+                    java.util.regex.Matcher mm = java.util.regex.Pattern
+                            .compile("/(?:video|photo)/(\\d{15,25})").matcher(url);
+                    if(!mm.find()) continue;
+                    pi.id = mm.group(1);
+                    pi.plat = "TikTok";
+                    pi.kind = url.contains("/photo/")
+                            ? ProfileParser.KIND_IMAGE : ProfileParser.KIND_VIDEO;
+                }else if(url.contains("instagram.com")){
+                    java.util.regex.Matcher mm = java.util.regex.Pattern
+                            .compile("/(?:p|reel|reels)/([A-Za-z0-9_\\-]{5,30})").matcher(url);
+                    if(!mm.find()) continue;
+                    pi.id = mm.group(1);
+                    pi.plat = "Instagram";
+                    pi.kind = url.contains("/reel")
+                            ? ProfileParser.KIND_VIDEO : ProfileParser.KIND_IMAGE;
+                }else continue;
+                synchronized(profileSeen){
+                    if(!profileSeen.add(pi.plat + "_" + pi.id)) continue;
+                }
+                pi.url = url;
+                String title = gs(get(m, "title"));
+                pi.title = title.length() > 0 ? title : (pi.plat + " " + pi.id);
+                String cover = gs(get(m, "cover"));
+                if(cover.startsWith("http")) pi.cover = cover;
+                synchronized(profileCollected){ profileCollected.add(pi); }
+                added++;
+            }
+            DypLog.i("DOM_PROFILE added=" + added + " total=" + profileCollected.size());
+            if(added > 0) h.post(profileRenderRunnable);
+        }catch(Throwable t){
+            DypLog.i("DOM_PROFILE_ERR " + t);
         }
     }
 
@@ -11890,10 +14186,10 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
                     eb.append("【解析失败】\n");
                     eb.append("TikTok 页面没有返回视频数据。\n\n");
                     eb.append("常见原因：\n");
-                    eb.append("1. 网络访问不了 TikTok（可开「内置代理」走服务器中转）\n");
+                    eb.append("1. 网络访问不了 TikTok（需要能连上 TikTok 的网络）\n");
                     eb.append("2. 出口 IP 被 TikTok 标记\n");
                     eb.append("3. 作品已删除或设为私密\n\n");
-                    eb.append("建议：「设置 → 代理 → 内置代理」开启后重试。");
+                    eb.append("建议：换个能连上 TikTok 的网络/节点后重试。");
                     final String em = eb.toString();
                     h.post(new Runnable(){ public void run(){
                         o(em);
@@ -11935,268 +14231,6 @@ void s(final String t){ h.post(new Runnable(){ public void run(){ status.setText
     /** 当前 TikTok 会话（解析和下载共用同一份 cookie） */
     TtParser.Session ttSession = new TtParser.Session();
     TtParser.Session curSession = null;
-
-    /** 服务器端 TikTok 解析结果（走内置加速层，App 无需代理） */
-    String ttSrvRaw = "";        // 服务器原始 JSON（拿 dl_via_server 等标记）
-    String ttSrvId = "";         // TikTok 作品 id（下载中转要用）
-    boolean ttSrvVideoOk = false;  // 视频能否走服务器下载
-    boolean ttSrvMusicOk = false;
-    boolean ttSrvImageOk = false;
-    String ttSrvNote = "";
-
-    /** 取当前生效的服务器地址（用户自填 > 内置默认） */
-    String effSrv(){
-        return effSrvS(this);
-    }
-
-    /** 静态版：给解析器用 */
-    static String effSrvS(Context ctx){
-        String s;
-        try{
-            s = ctx.getSharedPreferences(SP, MODE_PRIVATE).getString(KEY_DYP_SRV, DYP_SRV_DEFAULT);
-        }catch(Throwable t){
-            s = DYP_SRV_DEFAULT;
-        }
-        if(s == null) s = "";
-        s = s.trim();
-        while(s.endsWith("/")) s = s.substring(0, s.length() - 1);
-        return s;
-    }
-
-    /** 静态版：HMAC 鉴权密钥（来自 SrvSecret，异或混淆存储） */
-    static String srvHmacKeyS(Context ctx){
-        try{
-            return SrvSecret.hmacKey();
-        }catch(Throwable t){
-            return "";
-        }
-    }
-
-    /** 机场流量缓存（避免每次开设置都请求） */
-    static String airCacheText = "";
-    static long airCacheTs = 0;
-
-    /**
-     * 查机场剩余流量 / 到期天数，显示到 tv。
-     * 服务器不可达或流量耗尽 → 提示用户自行开代理（回退本地路径）。
-     */
-    void loadAirInfo(final TextView tv){
-        if(tv == null) return;
-        // 5 分钟内复用缓存
-        if(airCacheText.length() > 0 && System.currentTimeMillis() - airCacheTs < 300000){
-            tv.setText(airCacheText);
-            return;
-        }
-        final String srv = effSrv();
-        if(srv.length() == 0){
-            tv.setText("机场流量：未配置服务器（TikTok 可开内置代理或走自己的网络）");
-            return;
-        }
-        tv.setText("机场流量：查询中…");
-        new Thread(new Runnable(){ public void run(){
-            String out;
-            try{
-                HttpURLConnection c = openConn(srv + "/api/tt/sub");
-                c.setRequestProperty("User-Agent", MUA);
-                c.setRequestProperty("Accept", "*/*");
-                c.setConnectTimeout(8000);
-                c.setReadTimeout(12000);
-                int code = c.getResponseCode();
-                String body = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
-                c.disconnect();
-                DypLog.i("AIR_HTTP " + code + " len=" + (body == null ? 0 : body.length()));
-                if(code != 200 || body == null || body.length() == 0){
-                    out = "机场流量：服务器无响应（TikTok 可开内置代理或走自己的网络）";
-                } else if(body.indexOf("\"ok\":true") < 0 && body.indexOf("\"ok\": true") < 0){
-                    out = "机场流量：" + str(jget(body, "err")) + "（TikTok 可开内置代理或走自己的网络）";
-                } else {
-long remain = parseLong(jnum(body, "remain_gb").replace(".", ""));
-                    String remainS = jnum(body, "remain_gb");
-                    String totalS = jnum(body, "total_gb");
-                    String daysS = jnum(body, "days_left");
-                    String dateS = str(jget(body, "expire_date"));
-                    boolean usable = "true".equals(jnum(body, "usable"));
-                    StringBuilder b = new StringBuilder();
-                    b.append("机场流量：剩 ").append(remainS).append(" / ").append(totalS).append(" GB");
-                    b.append("　").append(daysS).append(" 天到期");
-                    if(dateS.length() > 0) b.append("（").append(dateS).append("）");
-                    // 剩余不足 1GB 或已到期 → 提示开内置代理不可用
-                    if(!usable || remain < 1){
-                        String reason = str(jget(body, "reason"));
-                        b.append("\n⚠ 机场不可用");
-                        if(reason.length() > 0) b.append("：").append(reason);
-                        b.append("\n可关闭「内置代理」走自己的网络使用 TikTok");
-                    } else {
-                        b.append("\nTikTok 解析/下载走服务器，无需挂代理");
-                    }
-                    out = b.toString();
-                }
-            }catch(Throwable t){
-                DypLog.i("AIR_EX " + t);
-                out = "机场流量：连接失败（TikTok 可开内置代理或走自己的网络）";
-            }
-            airCacheText = out;
-            airCacheTs = System.currentTimeMillis();
-            final String f = out;
-            h.post(new Runnable(){ public void run(){
-                try{ tv.setText(f); }catch(Throwable t){}
-            }});
-        }}).start();
-    }
-
-    /**
-     * 走服务器解析 TikTok（经机场出口，App 端不需要代理）。
-     * 成功返回 render 认的 JSON；失败返回 null（调用方回退本地 TtParser）。
-     */
-    String parseTikTokByServer(String rawUrl){
-        String srv = effSrv();
-        if(srv.length() == 0) return null;
-        HttpURLConnection c = null;
-        try{
-            String full = srv + "/api/tt?url=" + java.net.URLEncoder.encode(rawUrl, "UTF-8");
-            c = openConn(full);
-            c.setRequestProperty("User-Agent", MUA);
-            c.setRequestProperty("Accept", "*/*");
-            c.setConnectTimeout(12000);
-            c.setReadTimeout(45000);
-            int code = c.getResponseCode();
-            String body = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
-            DypLog.i("TT_SRV http=" + code + " len=" + (body == null ? 0 : body.length()));
-            if(code != 200 || body == null || body.length() == 0) return null;
-            if(body.indexOf("\"ok\":true") < 0 && body.indexOf("\"ok\": true") < 0){
-                DypLog.i("TT_SRV_ERR " + str(jget(body, "err")));
-                return null;
-            }
-            ttSrvRaw = body;
-            ttSrvId = str(jget(body, "id"));
-            String src = str(jget(body, "src"));
-            String type = str(jget(body, "type"));
-            // dl_via_server 三个标记
-            String dl = jobj(body, "dl_via_server");
-            ttSrvVideoOk = "true".equals(jnum(dl, "video"));
-            ttSrvMusicOk = "true".equals(jnum(dl, "music"));
-            ttSrvImageOk = "true".equals(jnum(dl, "image"));
-            ttSrvNote = str(jget(body, "dl_note"));
-
-            String desc = str(jget(body, "desc"));
-            String vObj = jobj(body, "video");
-            String cover = str(jget(vObj, "cover"));
-            String author = str(jget(jobj(body, "author"), "nickname"));
-            String mObj = jobj(body, "music");
-            String musicTitle = str(jget(mObj, "title"));
-            String musicAuthor = str(jget(mObj, "author"));
-            String musicUrl = str(jget(mObj, "playUrl"));
-            String durSec = jnum(vObj, "duration");
-            String playAddr = str(jget(vObj, "playAddr"));
-
-            curId = ttSrvId;
-            curDesc = desc;
-            curCover = cover;
-            // 关键：本地 CDN 会被 TikTok 拦（403），统一改成服务器中转地址。
-            // 服务器返回 dl_url（自带 query 签名），播放器/图片加载器可直接用。
-            final String srvBase = srv;
-            String dlObj = jobj(body, "dl_url");
-            String uVideo = str(jget(dlObj, "video"));
-            String uMusic = str(jget(dlObj, "music"));
-            if(uVideo.length() > 0 && !uVideo.startsWith("http")) uVideo = srvBase + uVideo;
-            if(uMusic.length() > 0 && !uMusic.startsWith("http")) uMusic = srvBase + uMusic;
-            // 视频：原始CDN直链优先（走本机代理），服务器中转兜底
-            curPlay = playAddr.length() > 0 ? playAddr : (uVideo.length() > 0 ? uVideo : "");
-            curMusic = uMusic.length() > 0 ? uMusic : musicUrl;
-            curBgm = curMusic;
-            curBgmTitle = musicTitle;
-            curImgs = "";
-
-            boolean isImage = "image".equals(type);
-            String imgJson = isImage ? jobj(body, "images") : "";
-            String imgArr = isImage ? jarrRaw(dlObj, "images") : "";
-            if(isImage){
-                StringBuilder ib = new StringBuilder();
-                if(imgArr.length() > 0){
-                    String[] rel = imgArr.split("\n");
-                    for(int i = 0; i < rel.length; i++){
-                        String u = rel[i].trim();
-                        if(u.length() == 0) continue;
-                        if(!u.startsWith("http")) u = srvBase + u;
-                        if(ib.length() > 0) ib.append('|');
-                        ib.append(u);
-                    }
-                }
-                if(ib.length() == 0){
-                    // 服务器没给签名地址：退回原始直链
-                    String[] urls = jarrUrls(imgJson);
-                    for(int i = 0; i < urls.length; i++){
-                        if(ib.length() > 0) ib.append('|');
-                        ib.append(urls[i]);
-                    }
-                }
-                curImgs = ib.toString();
-                curPlay = "";
-                // 实况图（live photo）：liveImages 是纯字符串数组，动态轨单独一列
-                String liveJson = jarr(body, "liveImages");
-                if(liveJson.length() == 0) liveJson = jobj(body, "liveImages");
-                String[] liveArr = strArr(liveJson);
-                DypLog.i("TT_LIVE_PARSE raw=" + liveJson.length() + " n=" + liveArr.length);
-                if(liveArr.length > 0){
-                    StringBuilder db = new StringBuilder();
-                    for(int i = 0; i < liveArr.length; i++){
-                        String u = liveArr[i];
-                        if(u.length() == 0) continue;
-                        if(!u.startsWith("http")) u = srvBase + u;
-                        if(db.length() > 0) db.append('|');
-                        db.append(u);
-                    }
-                    curDyn = db.toString();
-                    curIsLive = true;
-                    DypLog.i("TT_LIVE_FOUND live=" + liveArr.length
-                            + " img=" + curImgs.split("\\|").length);
-                }
-            }
-
-            final boolean hasVideo = !isImage && curPlay != null && curPlay.length() > 0;
-            // 播放/图片渲染统一交给 render() 处理（它会 post 到 UI 线程），这里不再重复动作
-
-            StringBuilder b = new StringBuilder();
-            b.append('{');
-            TtParser.Kv(b, "i_id", ttSrvId);
-            TtParser.Kv(b, "i_platform", "TikTok");
-            TtParser.Kv(b, "i_author", author);
-            TtParser.Kv(b, "i_desc", desc);
-            String ct = jnum(body, "createTime");
-            if(ct.length() > 0 && !"0".equals(ct)) TtParser.Kv(b, "i_time", ct);
-            if(durSec.length() > 0 && !"0".equals(durSec)) TtParser.Kv(b, "i_dur", String.valueOf(parseLong(durSec) * 1000));
-            TtParser.Kv(b, "i_cover", cover);
-            if(hasVideo) TtParser.Kv(b, "i_play", curPlay);
-            // 图集与 BGM 必须放进 JSON：render() 会用 i_imgs / i_bgm 覆盖 curImgs / curBgm
-            if(curImgs.length() > 0) TtParser.Kv(b, "i_imgs", curImgs);
-            if(curDyn != null && curDyn.length() > 0) TtParser.Kv(b, "i_dyn", curDyn);
-            if(curIsLive) TtParser.Kv(b, "i_live", "1");
-            if(curBgm.length() > 0) TtParser.Kv(b, "i_bgm", curBgm);
-            TtParser.Kv(b, "i_musicTitle", musicTitle);
-            TtParser.Kv(b, "i_musicAuthor", musicAuthor);
-            // 统计
-            String stats = jobj(body, "stats");
-            StringBuilder st = new StringBuilder();
-            long pv = parseLong(jnum(stats, "play"));
-            long dg = parseLong(jnum(stats, "digg"));
-            long cm = parseLong(jnum(stats, "comment"));
-            long sh = parseLong(jnum(stats, "share"));
-            if(pv > 0) st.append("播 ").append(pv);
-            if(dg > 0){ if(st.length() > 0) st.append("  "); st.append("赞 ").append(dg); }
-            if(cm > 0){ if(st.length() > 0) st.append("  "); st.append("评 ").append(cm); }
-            if(sh > 0){ if(st.length() > 0) st.append("  "); st.append("转 ").append(sh); }
-            TtParser.Kv(b, "i_stats", st.toString());
-            b.append('}');
-            DypLog.i("TT_SRV_OK src=" + src + " type=" + type
-                    + " dlVideo=" + ttSrvVideoOk + " dlMusic=" + ttSrvMusicOk);
-            return render(b.toString());
-        }catch(Throwable t){
-            DypLog.i("TT_SRV_EX " + t);
-            return null;
-        }finally{
-            try{ if(c != null) c.disconnect(); }catch(Throwable t){}
-        }
-    }
 
     static long parseLong(String s){
         try{ return Long.parseLong(s.trim()); }catch(Throwable t){ return 0; }
@@ -12253,8 +14287,6 @@ long remain = parseLong(jnum(body, "remain_gb").replace(".", ""));
         return out.toArray(new String[0]);
     }
 
-    /** 安全取字符串（jget 可能返回 null） */
-    static String str(String s){ return s == null ? "" : s; }
 
     /** 从 JSON 取数字或布尔值（jget 只认字符串，数字会返回 ""） */
     static String jnum(String json, String key){
@@ -12274,6 +14306,7 @@ long remain = parseLong(jnum(body, "remain_gb").replace(".", ""));
         return json.substring(b, i);
     }
 
+
     /**
      * 服务器补刀：图集作品的实况动轨（mp4 直链）。
      *
@@ -12288,16 +14321,8 @@ long remain = parseLong(jnum(body, "remain_gb").replace(".", ""));
      * 失败一律返回空列表，调用方按「静态图集」继续，绝不阻塞主流程。
      */
     java.util.List<String> ttFetchLiveFromServer(String pageUrl){
-        // 第一优先：本机直连 tikwm（有代理时最快，不消耗服务器流量）
-        java.util.List<String> out = ttFetchLiveFromTikwm(pageUrl);
-        if(!out.isEmpty()){
-            DypLog.i("TT_LIVE_TIKWM ok n=" + out.size());
-            return out;
-        }
-        DypLog.i("TT_LIVE_TIKWM empty 转而请求服务器");
-        // 第二优先：自建服务器（服务器侧 tt_module 也接了 tikwm）
-        out = ttFetchLiveFromSrv(pageUrl);
-        return out;
+        // 本机直连 tikwm 取实况动轨（走用户自己的网络）
+        return ttFetchLiveFromTikwm(pageUrl);
     }
 
     /** 直连 tikwm 取 live_images（与 images 一一对应的 32 条动轨） */
@@ -12340,50 +14365,6 @@ long remain = parseLong(jnum(body, "remain_gb").replace(".", ""));
             DypLog.i("TT_LIVE_TIKWM got=" + out.size() + " arrLen=" + arr.length());
         }catch(Throwable t){
             DypLog.i("TT_LIVE_TIKWM_ERR " + t);
-        }finally{
-            try{ if(in != null) in.close(); }catch(Throwable t){}
-            try{ if(c != null) c.disconnect(); }catch(Throwable t){}
-        }
-        return out;
-    }
-
-    /** 走自建服务器 /api/tt 取 liveImages */
-    java.util.List<String> ttFetchLiveFromSrv(String pageUrl){
-        java.util.List<String> out = new java.util.ArrayList<String>();
-        if(pageUrl == null || pageUrl.length() == 0) return out;
-        String srv = effSrv();
-        if(srv.length() == 0) return out;
-        HttpURLConnection c = null;
-        java.io.InputStream in = null;
-        try{
-            String api = srv + "/api/tt?url=" + java.net.URLEncoder.encode(pageUrl, "UTF-8");
-            c = openConn(this, api);
-            c.setConnectTimeout(12000);
-            c.setReadTimeout(25000);
-            int code = c.getResponseCode();
-            if(code != 200){
-                DypLog.i("TT_LIVE_SRV http=" + code);
-                return out;
-            }
-            in = c.getInputStream();
-            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            int n;
-            int guard = 0;
-            while((n = in.read(buf)) > 0){
-                bo.write(buf, 0, n);
-                if(++guard > 2048) break;   // 上限 16MB
-            }
-            String body = new String(bo.toByteArray(), "UTF-8");
-            String arr = jarr(body, "liveImages");
-            String[] items = strArr(arr);
-            for(String u : items){
-                if(u != null && u.length() > 0) out.add(u);
-                else out.add("");
-            }
-            DypLog.i("TT_LIVE_SRV got=" + out.size() + " arrLen=" + arr.length());
-        }catch(Throwable t){
-            DypLog.i("TT_LIVE_SRV_ERR " + t);
         }finally{
             try{ if(in != null) in.close(); }catch(Throwable t){}
             try{ if(c != null) c.disconnect(); }catch(Throwable t){}
@@ -12520,10 +14501,15 @@ long remain = parseLong(jnum(body, "remain_gb").replace(".", ""));
 
     /** 把 TtParser 的结果组装成 render() 认的 JSON */
     String buildTtResult(TtParser.TtVideo v){
+        ttLiveRefetched = false;
         try{
             curId = v.id;
             curDesc = v.desc;
             curPlay = v.playUrl.length() > 0 ? v.playUrl : v.downloadUrl;
+            if(v.images != null && !v.images.isEmpty() && curPlay != null
+                    && (curPlay.contains("ies-music") || curPlay.equals(v.musicUrl))){
+                curPlay = "";
+            }
             curCover = v.cover;
             curImgs = "";
             // TikTok 的 music.playUrl 是「作品所用那首完整音乐」的独立音轨（m4a/mp3），
@@ -12575,6 +14561,19 @@ long remain = parseLong(jnum(body, "remain_gb").replace(".", ""));
             if(v.durationMs > 0) TtParser.Kv(b, "i_dur", String.valueOf(v.durationMs));
             TtParser.Kv(b, "i_cover", v.cover);
             if(hasVideo) TtParser.Kv(b, "i_play", curPlay);
+            if(v.gears.size() > 1){
+                StringBuilder g = new StringBuilder("[");
+                for(int i = 0; i < v.gears.size(); i++){
+                    String[] gg = v.gears.get(i);
+                    if(i > 0) g.append(",");
+                    g.append("{\"g\":\"").append(gg[0]).append("\",");
+                    g.append("\"q\":0,\"br\":0,\"hdr\":0,\"hevc\":0,");
+                    g.append("\"w\":").append(gg[2]).append(",\"h\":").append(gg[3])
+                     .append(",\"fps\":0,\"u\":\"").append(gg[1].replace("\\", "\\\\").replace("\"", "\\\"")).append("\"}");
+                }
+                g.append("]");
+                TtParser.Kv(b, "i_gears", g.toString());
+            }
             TtParser.Kv(b, "i_musicTitle", v.musicTitle);
             TtParser.Kv(b, "i_musicAuthor", v.musicAuthor);
             // 图集：必须放进 JSON，render() 靠 i_imgs 回填 curImgs。
@@ -12610,10 +14609,10 @@ long remain = parseLong(jnum(body, "remain_gb").replace(".", ""));
         StringBuilder b = new StringBuilder();
         b.append("【解析失败】\n").append(reason).append("\n\n");
         b.append("常见原因：\n");
-        b.append("1. 网络访问不了 TikTok（可开「内置代理」走服务器中转）\n");
+        b.append("1. 网络访问不了 TikTok（需要能连上 TikTok 的网络）\n");
         b.append("2. 出口 IP 被 TikTok 标记\n");
         b.append("3. 作品已删除或设为私密\n\n");
-        b.append("建议：「设置 → 代理 → 内置代理」开启后重试。");
+        b.append("建议：换个能连上 TikTok 的网络/节点后重试。");
         return b.toString();
     }
 
@@ -12768,7 +14767,7 @@ long remain = parseLong(jnum(body, "remain_gb").replace(".", ""));
             if(mAuthor.length() > 0) b.append("【音乐作者】").append(mAuthor).append("\n");
             if(hasVideo) b.append("【音频下载】点下方「提取音频」，从视频中提取音轨为 MP3\n");
             b.append("\n【注意】TikTok 视频 CDN 有地区限制，直连下载可能 403。\n");
-            b.append("　　　　打不开就开「设置 → 代理 → 内置代理」走服务器中转。");
+            b.append("　　　　打不开就换个能连上的网络/节点。");
             return b.toString();
         }catch(Throwable t){ DypLog.i("TT_BUILD_ERR " + t); return null; }
     }
@@ -12925,14 +14924,31 @@ long remain = parseLong(jnum(body, "remain_gb").replace(".", ""));
             curDesc=gs(get(m,"i_desc"));
             // ===== 清晰度档位（4K/8K/HDR/高帧率）=====
             // i_gears 是按「清晰度+码率」从高到低排好的数组，[0] 就是最高画质。
-            parseGears(gs(get(m,"i_gears")));
+            boolean keepYtGears = "YouTube".equals(gs(get(m,"i_platform"))) && ytTracks != null && iid.equals(ytTracks.id);
+            if(!keepYtGears) parseGears(gs(get(m,"i_gears")));
+            // 【兜底】本地直连 / 移动端 detail 路径不返回 bit_rate 数组，
+            // 只有 i_uri（vid）。这时按 vid 现拼 4k/1080p/720p/540p 四档，
+            // 保证「画质」按钮和全档直链在任何抖音视频上都可用。
+            if(!keepYtGears && curGears.size() == 0){
+                String uri0 = gs(get(m,"i_uri"));
+                if(uri0.length() == 0){
+                    String pl0 = gs(get(m,"i_play"));
+                    uri0 = uriFromPlayUrl(pl0);
+                }
+                if(uri0.length() > 0) synthGears(uri0);
+            }
             // 选流：原始直链（i_play）优先，避免把 4K 作品硬降到 1080p。
             // i_ws 是按 uri 现拼的 ratio=1080p 地址，只作兜底与降级源。
             String rawPlay = gs(get(m,"i_play"));
             String wsPlay  = gs(get(m,"i_ws"));
             // 有清晰度档时，最高档优先（这才是真正的 4K 原画）
+            // 但「按 vid 合成」的档位（GEARS_SYNTH）不能反客为主：
+            // 那是没拿到真实 bit_rate 时的兜底，拼出来的 4k 地址平台未必认，
+            // 反而会把本来能播的 i_play 直链顶掉。只有真实档位才优先。
             String bestGear = gearUrl(0);
-            if(bestGear.length() > 0){
+            // YouTube 默认先播音画合一流，其他分辨率仍能手动选择。
+            boolean ytSelected = "YouTube".equals(gs(get(m,"i_platform"))) && !rawPlay.isEmpty();
+            if(bestGear.length() > 0 && !synthGearMode && !ytSelected){
                 DypLog.i("PLAY_BEST_GEAR " + gearLabel(0) + " " + bestGear.substring(0, Math.min(70, bestGear.length())));
                 rawPlay = bestGear;
             }
@@ -12942,6 +14958,10 @@ long remain = parseLong(jnum(body, "remain_gb").replace(".", ""));
             // 所以：设备支持 AV1 且原画体积更大 → 用原画；否则老实走档位。
             String vidUri = gs(get(m,"i_uri"));
             curPlay = rawPlay.length() > 0 ? rawPlay : wsPlay;
+            if(keepYtGears){
+                DypLog.i("YT_RENDER id=" + iid + " same=" + curPlay.equals(ytTracks.videoUrl) + " gears=" + curGears.size());
+                curPlay = ytTracks.videoUrl;
+            }
             // 记下这条作品的 1080p 兜底地址：4K 起播失败 / 解码不支持时自动降级
             curFallbackPlay = (wsPlay.length() > 0 && !wsPlay.equals(curPlay)) ? wsPlay : "";
             curVidUri = gs(get(m,"i_uri"));
@@ -12976,7 +14996,7 @@ long remain = parseLong(jnum(body, "remain_gb").replace(".", ""));
                 topShort = (int)Math.min(parseLong(curGears.get(0)[5], 0), parseLong(curGears.get(0)[6], 0));
             }
             DypLog.i("MOBILE_CHECK id=" + fid + " gears=" + curGears.size() + " topShort=" + topShort);
-            if(fid.length() > 0 && topShort < 1400){
+            if(!ytSelected && fid.length() > 0 && topShort < 1400){
                 // 延时等 WebView 页面稳定，再发移动端 detail
                 h.postDelayed(new Runnable(){ public void run(){
                     try{ fetchDetailMobile(fid); }catch(Throwable t){ DypLog.i("MOB_ERR " + t); }
@@ -12986,7 +15006,7 @@ long remain = parseLong(jnum(body, "remain_gb").replace(".", ""));
                 DypLog.i("PLAY_FALLBACK_SAVED " + curFallbackPlay.substring(0, Math.min(70, curFallbackPlay.length())));
             }
             // YouTube direct：独立音轨（googlevideo itag 140 m4a），播放器合并、下载后本地 mux
-            curAudio=gs(get(m,"i_audio"));
+            curAudio = keepYtGears ? ytTracks.audioUrl : gs(get(m,"i_audio"));
             curCover=gs(get(m,"i_cover"));
             curImgs=gs(get(m,"i_imgs"));
             String dyn=gs(get(m,"i_dyn"));
@@ -13094,6 +15114,22 @@ long remain = parseLong(jnum(body, "remain_gb").replace(".", ""));
             // BGM：抖音 detail 给的完整背景音乐 MP3，单独下载，不当视频音轨用
             curBgm = gs(get(m,"i_bgm"));
             curBgmTitle = gs(get(m,"i_bgmTitle"));
+            // 原声：抖音 music.is_original=true 时走 i_orig（BGM 按钮改为提取原声）
+            curOriginal = gs(get(m,"i_orig"));
+            curOriginalTitle = gs(get(m,"i_origTitle"));
+            // WebView 老路径把抖音 music 写进 i_music（JS 里 out.i_music），i_bgm 反而是空的。
+            // 图文/live 图走 WebView 时 BGM 卡和 BGM 按钮就没了，这里用 i_music 兜底灌回。
+            if(curBgm.length() == 0){
+                String plat0 = gs(get(m,"i_platform"));
+                if(plat0.length() == 0 || "douyin".equals(plat0)){
+                    String mu0 = gs(get(m,"i_music"));
+                    if(mu0.length() > 0){
+                        curBgm = mu0;
+                        curBgmTitle = gs(get(m,"i_musicTitle"));
+                        DypLog.i("DY_BGM_FALLBACK_IMUSIC len=" + mu0.length());
+                    }
+                }
+            }
             // X 多视频：解析全部视频直链，下载时可逐个选
             curXVideos.clear(); curXVidDur.clear(); curXVidSize.clear();
             try{
@@ -13114,11 +15150,25 @@ long remain = parseLong(jnum(body, "remain_gb").replace(".", ""));
             }catch(Throwable t){ DypLog.i("XV_MIX_ERR " + t); }
             h.post(new Runnable(){ public void run(){
                 if(btnMusic != null){
-                    if(curBgm != null && curBgm.length() > 0){
+                    // BGM 按钮只对短视频平台开放：长视频（B站/YouTube/X/西瓜…）
+                    // 根本没有「作品用的那首歌」字段，显示出来只会点了没反应。
+                    boolean showBgm = (curBgm != null && curBgm.length() > 0
+                            || curOriginal != null && curOriginal.length() > 0)
+                            && isShortVideoPlatform(curUrl == null ? "" : curUrl);
+                    if(showBgm){
                         btnMusic.setVisibility(View.VISIBLE);
-                        btnMusic.setText(curBgmTitle.length() > 0 ? "BGM" : "BGM");
+                        btnMusic.setText("BGM");
                     } else {
                         btnMusic.setVisibility(View.GONE);
+                    }
+                }
+                // 画质按钮：只有多档时才出现（单档 / 无档位信息的平台不显示）
+                if(btnGear != null){
+                    if(curGears.size() > 1){
+                        btnGear.setVisibility(View.VISIBLE);
+                        btnGear.setText("画质 " + curGears.size());
+                    } else {
+                        btnGear.setVisibility(View.GONE);
                     }
                 }
             }});
@@ -13150,14 +15200,45 @@ long remain = parseLong(jnum(body, "remain_gb").replace(".", ""));
             }
             String dyLink = (curPlay != null && curPlay.length() > 0) ? curPlay : gs(get(m,"i_play"));
             b.append("【视频直链】").append(dyLink).append("\n");
-            b.append("  ↑ 接口下发的流（通常 720P），想要 4K 请用上面的原画直链\n");
+            if(keepYtGears){
+                b.append(ytTracks.trackCards());
+                b.append("【默认视频】").append(ytTracks.audioFor(dyLink).isEmpty()
+                        ? "音画合一" : "画面和音频分开，下载时自动合并").append('\n');
+            }else b.append("  ↑ 接口下发的流（通常 720P），想要 4K 请用上面的原画直链\n");
+            // ===== 画质直链归纳（v2.1.8）：4K/8K 档让位给「原画直链」，其余每档只留一条 =====
+            if(curGears.size() > 0){
+                java.util.List<String[]> rows = new java.util.ArrayList<String[]>();
+                java.util.HashSet<String> seenQ = new java.util.HashSet<String>();
+                java.util.HashSet<String> seenU = new java.util.HashSet<String>();
+                for(int i = 0; i < curGears.size(); i++){
+                    String u = gearUrl(i);
+                    if(u == null || u.length() == 0 || !seenU.add(u)) continue;
+                    String lb = gearLabel(i);
+                    if(lb.length() == 0) lb = "第 " + (i + 1) + " 档";
+                    // 有原画直链时，4K/8K 档都是 WebM/AV1 原画的变体，不重复列
+                    if(dyUriForLink.length() > 0
+                            && (lb.startsWith("4K") || lb.startsWith("8K"))) continue;
+                    if(seenQ.add(lb)) rows.add(new String[]{ lb, u });
+                }
+                // 每档单独一张卡：卡片右上「复制」只复制该档直链（v2.1.8）
+                for(int i = 0; i < rows.size(); i++){
+                    String slb = rows.get(i)[0];
+                    if(slb.length() > 12){
+                        int spx = slb.indexOf(' ');
+                        if(spx > 0) slb = slb.substring(0, spx);
+                    }
+                    if(keepYtGears && !ytTracks.audioFor(rows.get(i)[1]).isEmpty()) slb += "·无声";
+                    b.append("【画质直链·").append(slb).append("】")
+                     .append(rows.get(i)[1]).append("\n");
+                }
+            }
             String ws=gs(get(m,"i_ws"));
             if(ws.length()>0) b.append("【无水印直链】").append(ws).append("\n");
             // TikTok 老路径（i_tt）才需要提示；新 TtParser 路径已由 i_platform 输出平台名
             if(gs(get(m,"i_tt")).length() > 0 && plat.length() == 0){
                 b.append("【平台】TikTok\n");
                 b.append("【提示】TikTok 视频 CDN 有地区限制，直连可能 403。\n");
-                b.append("　　　　打不开就开「设置 → 代理 → 内置代理」走服务器中转。\n");
+                b.append("　　　　打不开就换个能连上的网络/节点。\n");
             }
             String mt = gs(get(m,"i_musicTitle"));
             if(mt.length()>0) b.append("【背景音乐】").append(mt).append("\n");
@@ -13165,15 +15246,38 @@ long remain = parseLong(jnum(body, "remain_gb").replace(".", ""));
             if(ma.length()>0) b.append("【音乐作者】").append(ma).append("\n");
             String murl = gs(get(m,"i_music"));
             if(murl.length()>0) b.append("【音轨直链】").append(murl).append("\n");
-            // BGM 直链：detail 主路径给完整 MP3，点 BGM 按钮直接下载
-            if(curBgm != null && curBgm.length() > 0){
-                b.append("【背景音乐下载】点下方「BGM」按钮直接下载完整原曲 MP3\n");
+            // 原声直链分卡：有原声时排在背景音乐前面，BGM 按钮提取的就是原声
+            if(curOriginal != null && curOriginal.length() > 0 && curOriginal.indexOf("http") >= 0){
+                b.append("【原声直链】").append(curOriginal).append("\n");
+                if(curOriginalTitle.length() > 0) b.append("【原声标题】").append(curOriginalTitle).append("\n");
+            }
+            // BGM 直链分卡：右上「复制」直接复制完整原曲 MP3 直链（v2.1.8）
+            if(curBgm != null && curBgm.length() > 0 && curBgm.indexOf("http") >= 0){
+                b.append("【背景音乐直链】").append(curBgm).append("\n");
+                if(curBgmTitle.length() > 0) b.append("【背景音乐标题】").append(curBgmTitle).append("\n");
+                b.append("  ↑ 完整原曲，点「BGM」按钮直接下载，也可复制到浏览器\n");
             }
             if(curPlay != null && curPlay.length() > 0){
-                if(curMusic != null && curMusic.length() > 0){
-                    b.append("【音频下载】已拿到独立音轨，点「提取音频」直接转 MP3（比抽视频音轨快）\n");
+                boolean shortVid = isShortVideoPlatform(curUrl == null ? "" : curUrl);
+                boolean rawMode = !shortVid;
+                if(keepYtGears){
+                    b.append("【音频下载】").append(ytTracks.hasAudioLink()
+                            ? "点「转 MP3」从独立音轨导出" : "音频在视频里，点「转 MP3」提取").append('\n');
+                }else if(curOriginal != null && curOriginal.length() > 0 && !rawMode){
+                    b.append("【音频下载】点「转MP3」直接下原声：")
+                     .append(curOriginalTitle.length() > 0 ? curOriginalTitle : "原声").append("\n");
+                } else if(curBgm != null && curBgm.length() > 0 && !rawMode){
+                    b.append("【音频下载】点「转MP3」直接下 BGM 原曲：")
+                     .append(curBgmTitle.length() > 0 ? curBgmTitle : "背景音乐").append("\n");
+                } else if(curMusic != null && curMusic.length() > 0){
+                    b.append("【音频下载】已拿到独立音轨，点「转MP3」直接转（比抽视频音轨快）\n");
+                } else if(shortVid){
+                    b.append(rawMode
+                        ? "【音频下载】点「转MP3」从视频中提取原声音轨\n"
+                        : "【音频下载】点「转MP3」提取音频（本条无完整 BGM，抽视频原声）\n");
                 } else {
-                    b.append("【音频下载】点下方「提取音频」，从视频中提取音轨为 MP3\n");
+                    b.append("【音频下载】点「转MP3」从视频中提取音轨转 MP3")
+                     .append("（本平台无 BGM 原曲，只能抽视频音轨）\n");
                 }
             }
             if(curImgs.length()>0) b.append("【图集】").append(curImgs).append("\n");
@@ -13504,6 +15608,15 @@ long remain = parseLong(jnum(body, "remain_gb").replace(".", ""));
 
     /** 带取消回调的版本（取消时做清理，如停掉已加载的 WebView） */
     void confirmBigParse(final String kind, final Runnable onGo, final Runnable onCancel){
+        // 调试开关：am start --ez autoconfirm true 时跳过弹窗直接继续（自动化复现用）
+        if(debugAutoConfirm){
+            DypLog.i("DEBUG_AUTOCONFIRM skip kind=" + kind);
+            bigParsePending = false;
+            profileAutoConfirmed = true;
+            mixFetchConfirmed = true;
+            if(onGo != null) h.post(onGo);
+            return;
+        }
         bigParsePending = true;
         final boolean autoDl = autoDlOn();
         StringBuilder msg = new StringBuilder();
@@ -13926,7 +16039,19 @@ long remain = parseLong(jnum(body, "remain_gb").replace(".", ""));
              input.setText(url);
              input.setSelection(url.length());
          }
-         if(url==null){ s("未找到链接"); return; }
+if(url==null){
+               // 纯数字 ID（汽水 track_id 15~25 位）不是 URL，但平台解析器能识别，
+               // 直接当作输入交给解析链路。网易云 6~14 位 ID 由 extractUrl 之外的正常逻辑处理。
+               String trimmed = raw.trim();
+               if(QishuiParser.isQishuiId(trimmed)
+                       || QqMusicParser.isQqMid(trimmed)
+                       || KgMusicParser.isKgHash(trimmed)
+                       || AppleMusicParser.isAppleSongId(trimmed)
+                       || KwMusicParser.isKwSongId(trimmed)){
+                   url = trimmed;
+               }
+           }
+          if(url==null){ s("未找到链接"); return; }
          // 磁力链接 / 本地种子文件：直接交给 BT 引擎，不走平台解析
          // （本地 .torrent 路径会被下面的 isSupportedParseUrl 当成「不支持的网址」拦掉）
          if(BtDownloader.isMagnet(url)
@@ -14010,6 +16135,7 @@ webDone=false;
          profileMode = false;
          profileFetching = false;
          dyProfileDoneSecUid = "";
+         dyWebReqUrl = "";
          dyProfileRenderLocked = false;
          dyProfileJumped = false;
          dyProfilePcUA = false;
@@ -14047,13 +16173,23 @@ webDone=false;
         curWs = "";
         curBgm = "";
         curBgmTitle = "";
+        curOriginal = "";
+        curOriginalTitle = "";
+        curIsQishui = false;
+        curIsMv = false;
+        curIsQqMusic = false;
+        curIsKgMusic = false;
+        curIsKwMusic = false;
+        curIsAmMusic = false;
+        curPlatOverride = "";
+        // 新一轮解析：先藏起「评论」按钮（解析成功后由 syncDyCommentBtn 决定是否显示）
+        try{ if(btnComment != null) btnComment.setVisibility(View.GONE); }catch(Throwable t){}
+        // 画质档位也要清：否则上一条的 11 档会残留到新作品上，
+        // 点「画质」看到的全是上一条的地址
+        curGears.clear();
+        curGearIdx = 0;
+        if(btnGear != null) btnGear.setVisibility(View.GONE);
         curXVideos.clear(); curXVidDur.clear(); curXVidSize.clear();
-        ttSrvId = "";
-        ttSrvRaw = "";
-        ttSrvVideoOk = false;
-        ttSrvMusicOk = false;
-        ttSrvImageOk = false;
-        ttSrvNote = "";
         curSession = null;
         // 二次解析：先收起上一次的播放器/图片/操作栏，避免旧内容露出
         try{ if(miniPlayer != null){ miniPlayer.release(); miniPlayer = null; } }catch(Throwable t){}
@@ -14229,6 +16365,39 @@ webDone=false;
 
     @Override protected void onActivityResult(int req, int res, android.content.Intent data){
         super.onActivityResult(req, res, data);
+
+        // ---- 导入自定义字体 ----
+        if(req == REQ_FONT){
+            if(res != RESULT_OK || data == null || data.getData() == null) return;
+            onFontPicked(data.getData());
+            return;
+        }
+
+        // ---- 备份导出（SAF 选保存位置） ----
+        if(req == REQ_BAK_EXPORT){
+            if(res != RESULT_OK || data == null || data.getData() == null){
+                DypLog.i("BAK_EXPORT_CANCEL");
+                // 用户取消：清掉缓存里的临时 zip
+                try{
+                    java.io.File cd = getExternalCacheDir();
+                    if(cd == null) cd = getCacheDir();
+                    if(cd != null) new java.io.File(cd, "dyparse_export.zip").delete();
+                }catch(Throwable t){}
+                return;
+            }
+            onBakExportResult(data.getData());
+            return;
+        }
+
+        // ---- 备份导入（SAF 选 zip） ----
+        if(req == REQ_BAK_IMPORT){
+            if(res != RESULT_OK || data == null || data.getData() == null){
+                DypLog.i("BAK_IMPORT_CANCEL");
+                return;
+            }
+            onBakImportResult(data.getData());
+            return;
+        }
 
         // ---- 系统目录选择器 ----
         if(req == REQ_DIR_TREE){
@@ -14552,7 +16721,7 @@ webDone=false;
         head.setText("共 " + files.size() + " 个文件 · " + InnerDownloader.sizeText(totalBytes)
                 + "\n已选 " + files.size() + " 个");
         head.setTextSize(12);
-        head.setTextColor(curDark ? 0xFF8A8F9C : 0xFF9AA0AC);
+        head.setTextColor(UiPrefs.palette(MainActivity.this)[6]);
         root.addView(head);
 
         // 分类 chip
@@ -14568,7 +16737,7 @@ webDone=false;
         search.setHint("搜索文件名…");
         search.setSingleLine(true);
         search.setTextSize(13);
-        search.setTextColor(curDark ? 0xFFE8EAF0 : 0xFF1A1C22);
+        search.setTextColor(UiPrefs.palette(MainActivity.this)[5]);
         search.setBackgroundColor(curDark ? 0xFF1A1C22 : 0xFFFFFFFF);
         root.addView(search, new android.widget.LinearLayout.LayoutParams(
                 android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
@@ -14604,7 +16773,7 @@ webDone=false;
                     boolean on = checked[idx];
                     cb.setText(on ? "☑" : "☐");
                     cb.setTextSize(22);
-                    cb.setTextColor(on ? 0xFFFE2C55
+                    cb.setTextColor(on ? UiPrefs.accentColor(MainActivity.this)
                             : (curDark ? 0xFF6B7280 : 0xFFB0B6C0));
                     cb.setWidth(dp(36));
                     cb.setGravity(android.view.Gravity.CENTER);
@@ -14618,7 +16787,7 @@ webDone=false;
                     nm.setText(files.get(idx) + "\n" + InnerDownloader.sizeText(sizes.get(idx))
                             + " · " + kinds[idx]);
                     nm.setTextSize(12);
-                    nm.setTextColor(curDark ? 0xFFE8EAF0 : 0xFF1A1C22);
+                    nm.setTextColor(UiPrefs.palette(MainActivity.this)[5]);
                     nm.setLayoutParams(new android.widget.LinearLayout.LayoutParams(
                             0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
                     row.addView(nm);
@@ -14659,8 +16828,8 @@ webDone=false;
             chip.setPadding(dp(10), dp(5), dp(10), dp(5));
             chip.setSingleLine(true);
             boolean on = k < 0;
-            chip.setTextColor(on ? 0xFFFE2C55 : (cnt > 0 ? (curDark ? 0xFFE8EAF0 : 0xFF1A1C22) : 0xFF4A4F5A));
-            chip.setBackground(makeRoundRect(on ? 0x1AFE2C55 : 0x0DFFFFFF, 0, 8));
+            chip.setTextColor(on ? UiPrefs.accentColor(this) : (cnt > 0 ? (curDark ? 0xFFE8EAF0 : 0xFF1A1C22) : 0xFF4A4F5A));
+            chip.setBackground(makeRoundRect(on ? UiPrefs.accentSoft(this, 0x1A) : 0x0DFFFFFF, 0, 8));
             android.widget.LinearLayout.LayoutParams clp =
                     new android.widget.LinearLayout.LayoutParams(
                             android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -14673,7 +16842,7 @@ webDone=false;
                     for(int i = 0; i < chipRow.getChildCount(); i++){
                         android.view.View c = chipRow.getChildAt(i);
                         boolean sel = (i - 1) == fk;
-                        c.setBackground(makeRoundRect(sel ? 0x1AFE2C55 : 0x0DFFFFFF, 0, 8));
+                        c.setBackground(makeRoundRect(sel ? UiPrefs.accentSoft(MainActivity.this, 0x1A) : 0x0DFFFFFF, 0, 8));
                     }
                     refresh.run();
                 }
@@ -14853,8 +17022,7 @@ webDone=false;
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.VERTICAL);
             row.setPadding(dp(12), dp(10), dp(12), dp(10));
-            row.setBackground(makeRoundRect(curDark ? 0xFF24272F : 0xFFFFFFFF,
-                    curDark ? 0xFF333842 : 0xFFE1E4E9, 12));
+            row.setBackground(makeRoundRect(UiPrefs.palette(MainActivity.this)[2], UiPrefs.palette(MainActivity.this)[4], 12));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             lp.bottomMargin = dp(8);
@@ -14863,7 +17031,7 @@ webDone=false;
             TextView title = new TextView(this);
             title.setText((i + 1) + ". " + it.title);
             title.setTextSize(13);
-            title.setTextColor(curDark ? 0xFFE8EAF0 : 0xFF1A1C22);
+            title.setTextColor(UiPrefs.palette(MainActivity.this)[5]);
             title.setPadding(0, 0, 0, dp(6));
             row.addView(title);
 
@@ -14872,9 +17040,9 @@ webDone=false;
             TextView btnDl = new TextView(this);
             btnDl.setText("下载");
             btnDl.setTextSize(12);
-            btnDl.setTextColor(0xFFFE2C55);
+            btnDl.setTextColor(UiPrefs.accentColor(this));
             btnDl.setPadding(dp(10), dp(5), dp(10), dp(5));
-            btnDl.setBackground(makeRoundRect(0x1AFE2C55, 0, 8));
+            btnDl.setBackground(makeRoundRect(UiPrefs.accentSoft(this, 0x1A), 0, 8));
             btnDl.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
                 s("解析第 " + (idx + 1) + " 集直链…");
                 new Thread(new Runnable(){ public void run(){
@@ -14942,701 +17110,79 @@ webDone=false;
     /** 视频号解析中：防止重复触发 */
     boolean sphParsing = false;
 
-    /** 视频号解析入口：WebView 加载 finder-preview 页面 */
+    /** 视频号解析入口：BugPk-Api 免 Cookie 直取视频流/图集/音乐（统一 JSON 3.0） */
     void startSphParse(final String url){
         if(sphParsing){ s("正在解析视频号..."); return; }
         sphParsing = true;
-        sphCoverUrl = "";
         s("解析视频号...");
         curUrl = url;
         o("");
         webDone = false;
-        // 本地 POST 直连 get_feed_info（借鉴 ucmao/media-parser），不用 WebView
         new Thread(new Runnable(){ public void run(){
-            try{
-                // 提取 shortUri：sph/xxx 或 ?id=xxx
-                String su = "";
-                java.util.regex.Matcher mm = java.util.regex.Pattern
-                    .compile("(?:^|/)sph/([A-Za-z0-9]+)").matcher(url);
-                if(mm.find()) su = mm.group(1);
-                if(su.length() == 0){
-                    java.util.regex.Matcher m2 = java.util.regex.Pattern
-                        .compile("[?&]id=([A-Za-z0-9]+)").matcher(url);
-                    if(m2.find()) su = m2.group(1);
+            final AggApi.Item wv = AggApi.wxsph(MainActivity.this, url);
+            DypLog.i("SPH_BPK_DONE ok=" + wv.ok + " v=" + wv.hasVideo()
+                + " imgs=" + wv.images.size() + " music=" + wv.hasMusic()
+                + " err=" + wv.err);
+            h.post(new Runnable(){ public void run(){
+                sphParsing = false;
+                if(wv.ok){
+                    renderAggItem(wv);
+                } else {
+                    s("视频号解析失败：" + (wv.err.length() > 0 ? wv.err : "无内容"));
+                    showHintToast("视频号解析失败，可能链接已失效或内容受限");
                 }
-                if(su.length() == 0){
-                    h.post(new Runnable(){ public void run(){
-                        sphParsing = false;
-                        s("无法识别视频号链接");
-                    }});
-                    return;
-                }
-                DypLog.i("SPH_DIRECT shortUri=" + su);
-                // ===== 元宝通道（借鉴 ucmao/media-parser _parse_with_yuanbao）=====
-                // 有 Cookie 时：元宝 get_parse_result 换 token+eid → get_feed_info 带 token 拿 videoUrl
-                String ckYb = ybCookie();
-                if(ckYb.length() > 0 && ckYb.contains("hy_user")){
-                    try{
-                        java.net.URL ybUrl = new java.net.URL("https://yuanbao.tencent.com/api/weixin/get_parse_result");
-                        java.net.HttpURLConnection yc = (java.net.HttpURLConnection) ybUrl.openConnection();
-                        yc.setRequestMethod("POST");
-                        yc.setConnectTimeout(8000);
-                        yc.setReadTimeout(15000);
-                        yc.setDoOutput(true);
-                        yc.setRequestProperty("Content-Type", "application/json");
-                        yc.setRequestProperty("Accept", "application/json, text/plain, */*");
-                        yc.setRequestProperty("Origin", "https://yuanbao.tencent.com");
-                        yc.setRequestProperty("Referer", "https://yuanbao.tencent.com/chat");
-                        yc.setRequestProperty("x-source", "web");
-                        yc.setRequestProperty("Cookie", ckYb);
-                        yc.setRequestProperty("User-Agent",
-                            "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36");
-                        String ybBody = "{\"type\":\"video_channel_url\",\"url\":\"" + url + "\",\"scene\":1}";
-                        java.io.OutputStream yos = yc.getOutputStream();
-                        yos.write(ybBody.getBytes("UTF-8"));
-                        yos.close();
-                        int ybCode = yc.getResponseCode();
-                        DypLog.i("SPH_YB_CODE " + ybCode);
-                        if(ybCode == 200 || ybCode == 201){
-                            StringBuilder ysb = new StringBuilder();
-                            java.io.BufferedReader ybr = new java.io.BufferedReader(
-                                new java.io.InputStreamReader(yc.getInputStream(), "UTF-8"));
-                            String yl;
-                            while((yl = ybr.readLine()) != null) ysb.append(yl);
-                            ybr.close();
-                            String ybJson = ysb.toString();
-                            Map ybM = (Map)new JP(ybJson).parse();
-                            Map ybData = (Map)get(ybM, "data");
-                            String playable = ybData != null ? gs(get(ybData, "playable_url")) : "";
-                            DypLog.i("SPH_YB_PLAYABLE_FULL " + playable);
-                            DypLog.i("SPH_YB_PLAYABLE len=" + playable.length());
-                            if(playable.length() > 0){
-                                // playable_url 里提取 token 与 eid
-                                String tok = "", eid = "";
-                                java.util.regex.Matcher tm = java.util.regex.Pattern
-                                    .compile("token=([^&]+)").matcher(playable);
-                                if(tm.find()) tok = tm.group(1);
-                                java.util.regex.Matcher em = java.util.regex.Pattern
-                                    .compile("eid=([^&]+)").matcher(playable);
-                                if(em.find()){
-                                    eid = em.group(1);
-                                    try{ eid = java.net.URLDecoder.decode(eid, "UTF-8"); }catch(Throwable t){}
-                                    DypLog.i("SPH_EID_DEC " + eid);
-                                }
-                                if(tok.length() > 0 && eid.length() > 0){
-                                    // 用元宝 token 打 get_feed_info（POST + exportId）
-                                    // 从 playable_url 里取 appid / entry_scene，跟它保持一致
-                                    String ybAppid = "0", ybEntryScene = "0", ybEntryCard = "48";
-                                    try{
-                                        java.util.regex.Matcher am = java.util.regex.Pattern
-                                            .compile("appid=(\\d+)").matcher(playable);
-                                        if(am.find()) ybAppid = am.group(1);
-                                        java.util.regex.Matcher esm = java.util.regex.Pattern
-                                            .compile("entry_scene=(\\d+)").matcher(playable);
-                                        if(esm.find()) ybEntryScene = esm.group(1);
-                                        java.util.regex.Matcher ecm = java.util.regex.Pattern
-                                            .compile("entry_card_type=(\\d+)").matcher(playable);
-                                        if(ecm.find()) ybEntryCard = ecm.group(1);
-                                    }catch(Throwable t){}
-                                    DypLog.i("SPH_YB_SCENE appid=" + ybAppid
-                                        + " entryScene=" + ybEntryScene + " card=" + ybEntryCard);
-                                    final String feedJson = sphFeedInfoWithToken(su, tok, eid,
-                                        ybAppid, ybEntryScene, ybEntryCard);
-                                    if(feedJson != null && feedJson.length() > 0){
-                                        DypLog.i("SPH_YB_FEED len=" + feedJson.length());
-                                        // 先试着渲染；失败（如「此内容暂时无法播放」）就继续走匿名回退
-                                        boolean[] ybOk = new boolean[]{ false };
-                                        final java.util.concurrent.CountDownLatch latch =
-                                            new java.util.concurrent.CountDownLatch(1);
-                                        h.post(new Runnable(){ public void run(){
-                                            try{ ybOk[0] = sphRenderJson(feedJson); }
-                                            catch(Throwable t){ DypLog.i("SPH_JSON_ERR " + t); }
-                                            latch.countDown();
-                                        }});
-                                        try{ latch.await(3, java.util.concurrent.TimeUnit.SECONDS); }catch(Throwable t){}
-                                        if(ybOk[0]){
-                                            DypLog.i("SPH_YB_RENDERED ok");
-                                            sphParsing = false;
-                                            return;
-                                        }
-                                        DypLog.i("SPH_YB_RENDER_FAIL → 匿名回退");
-                                    }
-                                } else {
-                                    DypLog.i("SPH_YB_NO_TOKEN");
-                                }
-                            }
-                        }
-                        DypLog.i("SPH_YB_FALLBACK 匿名回退");
-                    }catch(Throwable yt){
-                        DypLog.i("SPH_YB_ERR " + yt + " → 匿名回退");
-                    }
-                }
-                // ===== 匿名模式（无 Cookie 或元宝失败）=====
-                String pageUrl = "https://channels.weixin.qq.com/finder-preview/pages/sph?id=" + su;
-                String rid = String.format("%08x", new java.security.SecureRandom().nextInt(0xFFFFFF + 1));
-                String apiUrl = "https://channels.weixin.qq.com/finder-preview/api/feed/get_feed_info"
-                    + "?_rid=" + rid
-                    + "&_pageUrl=" + java.net.URLEncoder.encode(pageUrl, "UTF-8");
-                String body = "{\"baseReq\":{\"generalToken\":\"\"},\"shortUri\":\"" + su + "\"}";
-                java.net.HttpURLConnection uc = (java.net.HttpURLConnection) new java.net.URL(apiUrl).openConnection();
-                uc.setRequestMethod("POST");
-                uc.setConnectTimeout(8000);
-                uc.setReadTimeout(12000);
-                uc.setDoOutput(true);
-                uc.setRequestProperty("Content-Type", "application/json");
-                uc.setRequestProperty("Accept", "application/json, text/plain, */*");
-                uc.setRequestProperty("Origin", "https://channels.weixin.qq.com");
-                uc.setRequestProperty("Referer", pageUrl);
-                uc.setRequestProperty("User-Agent",
-                    "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36");
-                java.io.OutputStream os = uc.getOutputStream();
-                os.write(body.getBytes("UTF-8"));
-                os.close();
-                int code = uc.getResponseCode();
-                DypLog.i("SPH_DIRECT_CODE " + code);
-                // 微信这个接口正常响应就是 201 Created + JSON body
-                if(code < 200 || code >= 300){
-                    h.post(new Runnable(){ public void run(){
-                        sphParsing = false;
-                        s("视频号接口 " + code);
-                    }});
-                    return;
-                }
-                StringBuilder sb = new StringBuilder();
-                java.io.BufferedReader br = new java.io.BufferedReader(
-                    new java.io.InputStreamReader(uc.getInputStream(), "UTF-8"));
-                String line;
-                while((line = br.readLine()) != null) sb.append(line);
-                br.close();
-                final String json = sb.toString();
-                DypLog.i("SPH_DIRECT_BODY len=" + json.length());
-                h.post(new Runnable(){ public void run(){
-                    try{ sphRenderJson(json); }catch(Throwable t){ DypLog.i("SPH_JSON_ERR " + t); }
-                    sphParsing = false;
-                }});
-            }catch(final Throwable t){
-                DypLog.i("SPH_DIRECT_ERR " + t);
-                h.post(new Runnable(){ public void run(){
-                    sphParsing = false;
-                    s("视频号解析失败 " + t);
-                }});
-            }
+            }});
         }}).start();
     }
 
-    /** 用 WebView 给的请求头自己拉一次，返回 body 字符串 */
-    static String sphFetchWithHeaders(String url, java.util.Map<String,String> hdrs){
-        java.net.HttpURLConnection uc = null;
-        try{
-            uc = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
-            uc.setRequestMethod("GET");
-            uc.setInstanceFollowRedirects(true);
-            uc.setConnectTimeout(8000);
-            uc.setReadTimeout(12000);
-            if(hdrs != null){
-                for(java.util.Map.Entry<String,String> e : hdrs.entrySet()){
-                    String k = e.getKey();
-                    if(k == null) continue;
-                    if(k.equalsIgnoreCase("Host") || k.equalsIgnoreCase("Content-Length")
-                        || k.equalsIgnoreCase("Connection") || k.equalsIgnoreCase("Accept-Encoding")) continue;
-                    try{ uc.setRequestProperty(k, e.getValue()); }catch(Throwable t){}
-                }
-            }
-            uc.setRequestProperty("User-Agent",
-                "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36");
-            int code = uc.getResponseCode();
-            DypLog.i("SPH_FEED_CODE " + code);
-            if(code != 200) return null;
-            StringBuilder sb = new StringBuilder();
-            java.io.BufferedReader br = new java.io.BufferedReader(
-                new java.io.InputStreamReader(uc.getInputStream(), "UTF-8"));
-            String line;
-            while((line = br.readLine()) != null) sb.append(line);
-            br.close();
-            return sb.toString();
-        }catch(Throwable t){
-            DypLog.i("SPH_FEED_ERR " + t);
-            return null;
-        }finally{
-            try{ if(uc != null) uc.disconnect(); }catch(Throwable t){}
+    /** 渲染聚合通道（video-crack / bugpk-wxsph）结果 */
+    void renderAggItem(AggApi.Item it){
+        webDone = true;
+        String r = AggApi.toText(it);
+        String[] md = AggApi.toMedia(it);
+        DypLog.i("AGG_RESULT_BEGIN\n" + r + "\nAGG_RESULT_END");
+        DypLog.i("AGG_FIELDS type=" + it.type
+            + " playLen=" + (it.playUrl == null ? -1 : it.playUrl.length())
+            + " playHead=" + (it.playUrl == null || it.playUrl.length() == 0
+                ? "" : it.playUrl.substring(0, Math.min(70, it.playUrl.length())))
+            + " imgsN=" + it.images.size()
+            + " coverLen=" + (it.cover == null ? -1 : it.cover.length())
+            + " gearsN=" + it.gears.size()
+            + " mdPlayLen=" + (md[1] == null ? -1 : md[1].length()));
+        curId = "";
+        curDesc = it.title;
+        curCover = it.cover;
+        curMusic = "";
+        if(it.musicUrl != null && it.musicUrl.length() > 0){
+            curBgm = it.musicUrl;
+            curBgmTitle = it.title;
+        } else {
+            curBgm = "";
+            curBgmTitle = "";
         }
-    }
-
-    /** 视频号解析结果渲染：bodyText 拆字段 + 封面直链 + 提示 */
-    void sphRender(String json){
-        try{
-            Map m = (Map)new JP(json).parse();
-            String bodyText = gs(get(m, "bodyText"));
-            String title = gs(get(m, "title"));
-            if(bodyText == null || bodyText.length() == 0){
-                DypLog.i("SPH_RENDER empty body");
-                sphParsing = false;
-                s("视频号页面未返回内容，请稍后重试");
-                return;
-            }
-            // bodyText 形如：视频号\n驻马店市\n2026最新惊悚美剧...\n2026年10月18日\n夏风观影\n10万+\n5.9万\n5.2万\n1287\n可前往微信观看此内容
-            String[] lines = bodyText.split("\\n");
-            java.util.List<String> ls = new java.util.ArrayList<String>();
-            for(String ln : lines){
-                if(ln != null && ln.trim().length() > 0) ls.add(ln.trim());
-            }
-            String desc = "", author = "", date = "", loc = "", stats = "";
-            for(int i = 0; i < ls.size(); i++){
-                String ln = ls.get(i);
-                if(ln.equals("视频号") || ln.contains("可前往微信")) continue;
-                if(ln.matches("^\\d{4}年\\d{1,2}月\\d{1,2}日$")){ date = ln; continue; }
-                if(ln.equals("取消") || ln.equals("前往微信")) continue;
-                if(i == 1 && !ln.matches("^\\d+$")) { loc = ln; continue; }
-                if(ln.matches("^\\d+(\\.\\d+)?[万+]*$")){ stats += ln + " "; continue; }
-                if(author.length() == 0 && i > 1 && !ln.matches("^\\d+.*$") && desc.length() > 0 && date.length() > 0){ author = ln; continue; }
-                if(desc.length() == 0) desc = ln;
-            }
-            // 顺序兜底：date 后面第一个就是作者
-            if(author.length() == 0){
-                for(int i = 0; i < ls.size(); i++){
-                    if(ls.get(i).matches("^\\d{4}年\\d{1,2}月\\d{1,2}日$") && i + 1 < ls.size()){
-                        author = ls.get(i + 1);
-                        break;
-                    }
+        // 视频号 BugPk 通道：video_backup 多档灌进 curGears，复用「画质」选择
+        if("bugpk-wxsph".equals(it.src)){
+            curGears.clear();
+            curGearIdx = 0;
+            synthGearMode = false;
+            if(it.gears != null && it.gears.size() > 0){
+                for(int gi = 0; gi < it.gears.size(); gi++){
+                    String[] g = it.gears.get(gi);
+                    if(g == null || g.length < 2) continue;
+                    String gu = g[1] == null ? "" : g[1];
+                    if(gu.length() == 0) continue;
+                    curGears.add(new String[]{
+                        g[0] == null ? "" : g[0],
+                        String.valueOf(30 - gi),
+                        "0", "0", "0", "0", "0", "0",
+                        gu
+                    });
                 }
             }
-            curId = "sph";
-            curDesc = desc;
-            // 统计数字：一般顺序 赞 转发 评论 收藏
-            String statLine = "";
-            if(stats.length() > 0) statLine = "赞 " + stats;
-            StringBuilder b = new StringBuilder();
-            b.append("【平台】微信视频号\n");
-            b.append("【描述】").append(desc).append("\n");
-            if(loc.length() > 0) b.append("【地点】").append(loc).append("\n");
-            b.append("【作者】").append(author).append("\n");
-            if(date.length() > 0) b.append("【发布时间】").append(date).append("\n");
-            if(stats.length() > 0){ String st = stats.trim().replaceAll("\\s+", " / "); b.append("【数据】").append(st).append("\n"); }
-            b.append("\n【封面直链】").append(sphCoverUrl == null ? "" : sphCoverUrl).append("\n");
-            b.append("\n【说明】微信未对第三方开放视频号视频流。\n");
-            b.append("视频号链接只能在微信内观看；本条封面图可长按复制直链下载。\n");
-            String r = b.toString();
-            DypLog.i("SPH_RESULT\n" + r);
-            webDone = true;
-            o(r);
-            s("完成(视频号) · 详情见文本");
-            // 收 WebView
-            try{
-                web.loadUrl("about:blank");
-                pageParse.setVisibility(View.VISIBLE);
-                web.setVisibility(View.GONE);
-                web.setLayoutParams(new LinearLayout.LayoutParams(1, 1));
-            }catch(Throwable t){}
-            sphParsing = false;
-        }catch(Throwable t){
-            DypLog.i("SPH_RENDER_ERR2 " + t);
-            sphParsing = false;
-            s("视频号解析失败 " + t);
         }
-    }
-
-    /** 用元宝换来的 token/eid 打 get_feed_info（借鉴 media-parser _feed_info） */
-    static String sphFeedInfoWithToken(String su, String token, String eid){
-        return sphFeedInfoWithToken(su, token, eid, "0", "0", "48");
-    }
-
-    static String sphFeedInfoWithToken(String su, String token, String eid,
-                                       String appid, String entryScene, String entryCardType){
-        java.net.HttpURLConnection uc = null;
-        try{
-            String feedPage = "https://channels.weixin.qq.com/finder-preview/pages/feed";
-            String referer = feedPage + "?entry_card_type=" + entryCardType
-                + "&comment_scene=39&appid=" + appid + "&token="
-                + java.net.URLEncoder.encode(token, "UTF-8")
-                + "&entry_scene=" + entryScene + "&eid=" + java.net.URLEncoder.encode(eid, "UTF-8");
-            String rid = String.format("%08x", new java.security.SecureRandom().nextInt(0xFFFFFF + 1));
-            String apiUrl = "https://channels.weixin.qq.com/finder-preview/api/feed/get_feed_info"
-                + "?_rid=" + rid
-                + "&_pageUrl=" + java.net.URLEncoder.encode(feedPage, "UTF-8");
-            String body = "{\"baseReq\":{\"generalToken\":\"" + token + "\"},\"exportId\":\"" + eid + "\"}";
-            uc = (java.net.HttpURLConnection) new java.net.URL(apiUrl).openConnection();
-            uc.setRequestMethod("POST");
-            uc.setConnectTimeout(8000);
-            uc.setReadTimeout(15000);
-            uc.setDoOutput(true);
-            uc.setRequestProperty("Content-Type", "application/json");
-            uc.setRequestProperty("Accept", "application/json, text/plain, */*");
-            uc.setRequestProperty("Origin", "https://channels.weixin.qq.com");
-            uc.setRequestProperty("Referer", referer);
-            uc.setRequestProperty("User-Agent",
-                "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36");
-            java.io.OutputStream os = uc.getOutputStream();
-            os.write(body.getBytes("UTF-8"));
-            os.close();
-            int code = uc.getResponseCode();
-            DypLog.i("SPH_TOKEN_FEED_CODE " + code);
-            if(code < 200 || code >= 300) return null;
-            StringBuilder sb = new StringBuilder();
-            java.io.BufferedReader br = new java.io.BufferedReader(
-                new java.io.InputStreamReader(uc.getInputStream(), "UTF-8"));
-            String line;
-            while((line = br.readLine()) != null) sb.append(line);
-            br.close();
-            String ret = sb.toString();
-            if(ret.length() < 500) DypLog.i("SPH_TOKEN_FEED_BODY " + ret);
-            return ret;
-        }catch(Throwable t){
-            DypLog.i("SPH_TOKEN_FEED_ERR " + t);
-            return null;
-        }finally{
-            try{ if(uc != null) uc.disconnect(); }catch(Throwable t){}
-        }
-    }
-
-    /** 视频号凭据菜单：登录元宝 / 粘贴 Cookie / 清空 */
-    void showYbMenu(){
-        String c = ybCookie();
-        String msg = "这是【可选】增强项，不配置也能正常解析视频号（元数据、作者、封面、图文）。\n\n"
-            + "【实测说明】微信视频号目前对纯 HTTP 请求一律返回「此内容暂时无法播放」，"
-            + "配置元宝 Cookie 后也拿不到视频流，这是平台限制，不是参数问题。"
-            + "能稳定拿到的只有元数据、封面与图文（图集）。\n\n"
-            + "【登录元宝】在应用内登录 yuanbao.tencent.com，登录成功后自动抓取 Cookie 并返回。\n"
-            + "【粘贴 Cookie】电脑浏览器登录元宝后，F12 → Application → Cookies 复制 hy_user 与 hy_token。\n\n"
-            + "Cookie 只保存在本机，不上传服务器。\n"
-            + (c.length() > 0 ? "当前：已配置" : "当前：未配置");
-        dypDlg().setTitle("视频号凭据（元宝）")
-            .setMessage(msg)
-            .setPositiveButton("登录元宝", new android.content.DialogInterface.OnClickListener(){
-                public void onClick(android.content.DialogInterface d, int w){ startYbLogin(); }
-            })
-            .setNeutralButton("粘贴 Cookie", new android.content.DialogInterface.OnClickListener(){
-                public void onClick(android.content.DialogInterface d, int w){ ybPasteDialog(); }
-            })
-            .setNegativeButton("关闭", null)
-            .create().show();
-    }
-
-    /** 粘贴元宝 Cookie */
-    void ybPasteDialog(){
-        final android.widget.EditText et = new android.widget.EditText(this);
-        et.setHint("hy_user=xxx; hy_token=xxx");
-        String cur = ybCookie();
-        if(cur.length() > 0) et.setText(cur);
-        et.setTextSize(13);
-        dypDlg().setTitle("粘贴元宝 Cookie")
-            .setMessage("格式：hy_user=xxx; hy_token=xxx")
-            .setView(et)
-            .setPositiveButton("保存", new android.content.DialogInterface.OnClickListener(){
-                public void onClick(android.content.DialogInterface d, int w){
-                    String v = et.getText().toString().trim();
-                    if(v.length() == 0 || !v.contains("hy_user") || !v.contains("hy_token")){
-                        showHintToast("需包含 hy_user 与 hy_token");
-                        return;
-                    }
-                    ybCookieSave(v);
-                    showHintToast("已保存");
-                    buildSettingsPage();
-                }
-            })
-            .setNegativeButton("取消", null)
-            .create().show();
-    }
-
-    /** 清空元宝 Cookie */
-    void ybClear(){
-        ybCookieSave("");
-        showHintToast("已清空");
-        buildSettingsPage();
-    }
-
-    /** WebView 登录腾讯元宝：抓到 hy_user + hy_token 自动退出 */
-    void startYbLogin(){
-        switchTab(0);
-        ybLoginMode = true;
-        try{
-            setupWebView();
-            pageParse.setVisibility(View.GONE);
-            web.setLayoutParams(new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        }catch(Throwable t){}
-        web.setVisibility(View.VISIBLE);
-        web.bringToFront();
-        try{
-            web.getSettings().setUserAgentString(
-                "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36");
-        }catch(Throwable t){}
-        web.loadUrl("https://yuanbao.tencent.com/");
-        s("请登录元宝，登录后点下方「我已登录完成」");
-        ybLoginBarShow();
-    }
-
-    /** 元宝登录页的悬浮操作条：我已登录完成 / 取消 */
-    void ybLoginBarShow(){
-        try{
-            android.view.ViewGroup vg = (android.view.ViewGroup) web.getParent();
-            if(vg == null) return;
-            // 已有就不重复加
-            for(int i = 0; i < vg.getChildCount(); i++){
-                android.view.View c = vg.getChildAt(i);
-                if(c instanceof LinearLayout && c.getTag() != null && "ybbar".equals(c.getTag())) return;
-            }
-            LinearLayout bar = new LinearLayout(this);
-            bar.setTag("ybbar");
-            bar.setOrientation(LinearLayout.HORIZONTAL);
-            bar.setGravity(android.view.Gravity.CENTER);
-            bar.setBackgroundColor(curDark ? 0xE6222230 : 0xE6F4F5F7);
-            bar.setPadding(dp(12), dp(10), dp(12), dp(10));
-            TextView lbl = new TextView(this);
-            lbl.setText("登录元宝后点这里 →");
-            lbl.setTextSize(13);
-            lbl.setTextColor(curDark ? 0xFFF2F3F5 : 0xFF1A1A1F);
-            lbl.setPadding(0, 0, dp(10), 0);
-            bar.addView(lbl);
-            TextView btnDone = new TextView(this);
-            btnDone.setText("我已登录完成");
-            btnDone.setTextSize(13);
-            btnDone.setTextColor(0xFFFFFFFF);
-            btnDone.setPadding(dp(14), dp(8), dp(14), dp(8));
-            btnDone.setBackgroundResource(R.drawable.pl_btn);
-            btnDone.setOnClickListener(new View.OnClickListener(){
-                public void onClick(View v){
-                    boolean ok = ybFinishIfLoggedIn();
-                    if(!ok){
-                        showHintToast("还没抓到 hy_user/hy_token，请先在页面上完成登录");
-                    }
-                }
-            });
-            bar.addView(btnDone);
-            TextView btnCancel = new TextView(this);
-            btnCancel.setText("取消");
-            btnCancel.setTextSize(13);
-            btnCancel.setTextColor(curDark ? 0xFF9AA4B2 : 0xFF5A6572);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            lp.leftMargin = dp(10);
-            btnCancel.setLayoutParams(lp);
-            btnCancel.setPadding(dp(10), dp(8), dp(10), dp(8));
-            btnCancel.setOnClickListener(new View.OnClickListener(){
-                public void onClick(View v){
-                    ybLoginBarHide();
-                    ybLoginMode = false;
-                    try{
-                        pageParse.setVisibility(View.VISIBLE);
-                        web.setVisibility(View.GONE);
-                        web.setLayoutParams(new LinearLayout.LayoutParams(1, 1));
-                    }catch(Throwable t){}
-                }
-            });
-            bar.addView(btnCancel);
-            android.widget.FrameLayout.LayoutParams flp = new android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
-                android.view.Gravity.BOTTOM);
-            vg.addView(bar, flp);
-        }catch(Throwable t){ DypLog.i("YB_BAR_ERR " + t); }
-    }
-    void ybLoginBarHide(){
-        try{
-            android.view.ViewGroup vg = (android.view.ViewGroup) web.getParent();
-            if(vg == null) return;
-            for(int i = vg.getChildCount() - 1; i >= 0; i--){
-                android.view.View c = vg.getChildAt(i);
-                if(c instanceof LinearLayout && c.getTag() != null && "ybbar".equals(c.getTag())){
-                    vg.removeView(c);
-                }
-            }
-        }catch(Throwable t){}
-    }
-    void ybLoginBarRefresh(){ }
-
-    /** 元宝登录完成后：从 CookieManager 抓 hy_user/hy_token，存上并收 WebView */
-    boolean ybFinishIfLoggedIn(){
-        try{
-            String ck = android.webkit.CookieManager.getInstance().getCookie("https://yuanbao.tencent.com/");
-            if(ck == null) return false;
-            if(!ck.contains("hy_user") || !ck.contains("hy_token")) return false;
-            String hu = "", ht = "";
-            java.util.regex.Matcher m1 = java.util.regex.Pattern
-                .compile("hy_user=([^;]+)").matcher(ck);
-            if(m1.find()) hu = m1.group(1);
-            java.util.regex.Matcher m2 = java.util.regex.Pattern
-                .compile("hy_token=([^;]+)").matcher(ck);
-            if(m2.find()) ht = m2.group(1);
-            if(hu.length() == 0 || ht.length() == 0) return false;
-            ybCookieSave("hy_user=" + hu + "; hy_token=" + ht);
-            ybLoginMode = false;
-            DypLog.i("YB_LOGIN_OK hy_user=" + hu.length() + " hy_token=" + ht.length());
-            s("元宝登录成功，已保存凭据");
-            // 与抖音/YouTube 登录一致的收尾：退出登录页、回解析页
-            try{
-                web.loadUrl("about:blank");
-                pageParse.setVisibility(View.VISIBLE);
-                web.setVisibility(View.GONE);
-                web.setLayoutParams(new LinearLayout.LayoutParams(1, 1));
-            }catch(Throwable t2){}
-            buildSettingsPage();
-            return true;
-        }catch(Throwable t){
-            DypLog.i("YB_LOGIN_ERR " + t);
-            return false;
-        }
-    }
-
-    /** 解析 get_feed_info JSON 并渲染（匿名模式拿元数据，元宝模式有视频流） */
-    boolean sphRenderJson(String json){
-        try{
-            Map root = (Map)new JP(json).parse();
-            Object ecO = get(root, "errCode");
-            long ec = parseLong(ecO, -1);
-            if(ec != 0 && ecO != null){
-                s("视频号接口返回 " + gs(get(root, "errMsg")));
-                DypLog.i("SPH_JSON errCode=" + ec);
-                return false;
-            }
-            Map data = (Map)get(root, "data");
-            if(data == null){ s("视频号接口无数据"); return false; }
-            Map ai = (Map)get(data, "authorInfo");
-            Map fi = (Map)get(data, "feedInfo");
-            if(fi == null){ s("视频号接口无 feedInfo"); return false; }
-            String author = ai != null ? gs(get(ai, "nickname")) : "";
-            String avatar = ai != null ? gs(get(ai, "headImgUrl")) : "";
-            String desc = gs(get(fi, "description"));
-            String cover = gs(get(fi, "coverUrl"));
-            String loc = "";
-            Map ji = (Map)get(fi, "jumpInfo");
-            if(ji != null) loc = gs(get(ji, "wording"));
-            String likeS = gs(get(fi, "likeCountFmt"));
-            String fwdS = gs(get(fi, "forwardCountFmt"));
-            String cmtS = gs(get(fi, "commentCountFmt"));
-            String favS = gs(get(fi, "favCountFmt"));
-            long ctime = parseLong(get(fi, "createtime"), 0);
-            // 视频直链（元宝模式才有）
-            String videoUrl = gs(get(fi, "videoUrl"));
-            if(videoUrl.length() == 0){
-                Map h264 = (Map)get(fi, "h264VideoInfo");
-                if(h264 != null) videoUrl = gs(get(h264, "videoUrl"));
-            }
-            if(videoUrl.length() == 0){
-                Map h265 = (Map)get(fi, "h265VideoInfo");
-                if(h265 != null) videoUrl = gs(get(h265, "videoUrl"));
-            }
-            // 图集（mediaType=2）
-            java.util.List<String> imgs = new java.util.ArrayList<String>();
-            Object picO = get(fi, "picInfo");
-            if(picO instanceof java.util.List){
-                for(Object po : (java.util.List)picO){
-                    if(po instanceof Map){
-                        String pu = gs(get((Map)po, "url"));
-                        if(pu.length() > 0) imgs.add(pu);
-                    }
-                }
-            }
-            // BGM
-            String bgm = "";
-            Map bg = (Map)get(fi, "bgmInfo");
-            if(bg != null) bgm = gs(get(bg, "bgmUrl"));
-            DypLog.i("SPH_JSON_OK author=" + author + " vlen=" + videoUrl.length()
-                + " imgs=" + imgs.size() + " bgm=" + (bgm.length() > 0 ? "1" : "0")
-                + " desc=" + desc.substring(0, Math.min(30, desc.length())));
-            // ===== 渲染 =====
-            curId = "sph";
-            curDesc = desc;
-            curCover = cover;
-            curPlay = videoUrl;      // 元宝模式下是视频直链；匿名为空
-            curImgs = "";
-            for(int i2 = 0; i2 < imgs.size(); i2++){
-                if(i2 > 0) curImgs += "|";
-                curImgs += imgs.get(i2);
-            }
-            curMusic = "";
-            curBgm = bgm;
-            StringBuilder b = new StringBuilder();
-            b.append("【平台】微信视频号\n");
-            b.append("【描述】").append(desc).append("\n");
-            if(loc.length() > 0) b.append("【地点】").append(loc).append("\n");
-            b.append("【作者】").append(author).append("\n");
-            if(ctime > 0) b.append("【发布时间】").append(fmtTime(String.valueOf(ctime))).append("\n");
-            if(likeS.length() > 0){
-                b.append("【数据】赞 ").append(likeS)
-                 .append(" 转发 ").append(fwdS)
-                 .append(" 评论 ").append(cmtS)
-                 .append(" 收藏 ").append(favS).append("\n");
-            }
-            if(avatar.length() > 0) b.append("【头像】").append(avatar).append("\n");
-            if(cover.length() > 0) b.append("【封面】").append(cover).append("\n");
-            if(videoUrl.length() > 0){
-                b.append("【视频直链】").append(videoUrl).append("\n");
-            } else if(imgs.size() > 0){
-                b.append("\n【图集】共 ").append(imgs.size()).append(" 张：\n");
-                for(int i2 = 0; i2 < imgs.size(); i2++) b.append(imgs.get(i2)).append("\n");
-            } else {
-                b.append("\n【说明】视频流需登录态。设置 → 视频号凭据 可配置腾讯元宝 Cookie 后解析视频。\n");
-            }
-            if(bgm.length() > 0) b.append("【背景音乐】").append(bgm).append("\n");
-            String r = b.toString();
-            DypLog.i("SPH_RESULT2\n" + r);
-            webDone = true;
-            o(r);
-            s("完成(视频号)");
-            final String videoUrlF = videoUrl;
-            if(videoUrl.length() > 0 || imgs.size() > 0){
-                h.post(new Runnable(){ public void run(){
-                    actions.setVisibility(View.VISIBLE);
-                    if(videoUrlF.length() > 0){
-                        videoBox.setVisibility(View.VISIBLE);
-                    } else {
-                        parseImgs();
-                        img.setVisibility(View.VISIBLE);
-                    }
-                }});
-            }
-        }catch(Throwable t){
-            DypLog.i("SPH_RENDER_JSON_ERR " + t);
-            s("视频号结果解析失败 " + t);
-            return false;
-
-        }
-        return true;
-    }
-
-    /** 视频号封面直链（shouldInterceptRequest 里截到的 finder.video.qq.com jpg） */
-    String sphCoverUrl = "";
-
-    /** 处理 get_feed_info 返回的 JSON */
-    void sphHandleFeed(String body){
-        try{
-            Map m = (Map)new JP(body).parse();
-            DypLog.i("SPH_FEED_KEYS " + (m == null ? "null" : m.keySet().toString()));
-        }catch(Throwable t){
-            DypLog.i("SPH_FEED_PARSE_ERR " + t);
-        }
-    }
-
-    /** 探测：看页面里有什么数据可用 */
-    void sphProbe(){
-        // 先自动触发播放：页面只请求封面，真视频要点播放才拉
-        try{
-            String tapJs =
-                "(function(){var n=0;"
-                + "try{var vs=document.querySelectorAll('video');for(var i=0;i<vs.length;i++){try{vs[i].play();n++;}catch(e){}}}catch(e){}"
-                + "try{var els=document.querySelectorAll('[class*=play],[class*=Play],[class*=cover],[class*=Cover]');"
-                + "for(var i=0;i<els.length&&i<5;i++){try{els[i].click();n++;}catch(e){}}}catch(e){}"
-                + "try{var body=document.body;if(body){var ev=document.createEvent('MouseEvents');ev.initEvent('click',true,true);body.dispatchEvent(ev);}}catch(e){}"
-                + "DyBridge.onSphTap(''+n);"
-                + "})()";
-            web.evaluateJavascript(tapJs, null);
-            DypLog.i("SPH_TAP_SENT");
-        }catch(Throwable t){ DypLog.i("SPH_TAP_ERR " + t); }
-        try{
-            String js =
-                "(function(){var out={};"
-                + "try{out.title=document.title;}catch(e){}"
-                + "try{out.globals=Object.keys(window).filter(function(k){return k.indexOf('__')>=0||k.indexOf('finder')>=0||k.indexOf('INITIAL')>=0||k.indexOf('STATE')>=0;}).join(',');}catch(e){}"
-                + "try{out.bodyLen=(document.body?document.body.innerHTML.length:0);}catch(e){}"
-                + "try{out.scripts='';var ss=document.querySelectorAll('script');for(var i=0;i<Math.min(ss.length,8);i++){var t=ss[i].textContent||'';out.scripts+=('['+i+']'+t.length+' ');}}catch(e){}"
-                + "try{out.videos=document.querySelectorAll('video').length;}catch(e){}"
-                + "try{var v=document.querySelector('video');if(v){out.vsrc=(v.src||'').substring(0,120);out.vcur=(v.currentSrc||'').substring(0,120);}}catch(e){}"
-                + "try{out.bodyText=(document.body?document.body.innerText.substring(0,300):'');}catch(e){}"
-                + "DyBridge.onSphProbe(JSON.stringify(out));"
-                + "})()";
-            web.evaluateJavascript(js, null);
-            DypLog.i("SPH_PROBE_SENT");
-        }catch(Throwable t){ DypLog.i("SPH_PROBE_ERR " + t); }
+        o2(r, md[0], md[1], md[2]);
+        s("完成(" + it.platform + "·聚合API)"
+            + (it.hasImages() ? " " + it.images.size() + " 张图" : ""));
     }
 
     void loadForParse(final String url){
@@ -15647,6 +17193,10 @@ webDone=false;
             return;
         }
         curUrl = url;
+        closeYtPreview();
+        ++ytRequestGeneration;
+        ytTracks = null;
+        ytPlaylist.clear();
         // 抖音类链接：解析前先把登录 Cookie 灌进 WebView。
         // 不灌的话解析走匿名会话，风控会一直找上门（用户明明登录过了）。
         try{
@@ -15659,9 +17209,10 @@ webDone=false;
             DypLog.i("DY_CK_INJECT_WRAP_ERR " + t);
         }
         // 新解析开始：复位各平台「已回退」标志，否则第二次解析不会触发回退
-        ytSrvFallbackDone = false;
         xSrvFallbackDone = false;
         biliSrvFallbackDone = false;
+        // 新解析开始：清掉网易云列表来源文案（非网易云列表解析不再显示）
+        if(!Music163Parser.isMusic163ListUrl(url)) m163ListSource = "";
         // 新解析开始时退出主页收集模式（防残留）
         if(profileMode && !isProfileUrl(url)) stopProfileMode();
         o("");
@@ -15679,25 +17230,7 @@ webDone=false;
                     + " imgs=" + it.images.size() + " err=" + it.err);
                 h.post(new Runnable(){ public void run(){
                     if(it.ok){
-                        webDone = true;
-                        String r = AggApi.toText(it);
-                        String[] md = AggApi.toMedia(it);
-                        DypLog.i("AGG_RESULT_BEGIN\n" + r + "\nAGG_RESULT_END");
-                        // v2.1.6 排查：把关键字段单独打出来，定位「视频只出缩略图」到底是哪一步丢的
-                        DypLog.i("AGG_FIELDS type=" + it.type
-                            + " playLen=" + (it.playUrl == null ? -1 : it.playUrl.length())
-                            + " playHead=" + (it.playUrl == null || it.playUrl.length() == 0
-                                ? "" : it.playUrl.substring(0, Math.min(70, it.playUrl.length())))
-                            + " imgsN=" + it.images.size()
-                            + " coverLen=" + (it.cover == null ? -1 : it.cover.length())
-                            + " gearsN=" + it.gears.size()
-                            + " mdPlayLen=" + (md[1] == null ? -1 : md[1].length()));
-                        curId = "";
-                        curDesc = it.title;
-                        curCover = it.cover;
-                        o2(r, md[0], md[1], md[2]);
-                        s("完成(" + it.platform + "·聚合API)"
-                            + (it.hasImages() ? " " + it.images.size() + " 张图" : ""));
+                        renderAggItem(it);
                     } else {
                         // 回落到本地解析链路：重新走一次 loadForParse，但标记跳过聚合
                         s("聚合API未命中，改用本地解析...");
@@ -15732,10 +17265,66 @@ webDone=false;
                         curId = it.id;
                         curDesc = it.title;
                         curCover = it.cover;
+                        // 【画质档位】DyLocalParser 拿到的 bit_rate 多档必须灌进 curGears，
+                        // 否则本地直连路径没有档位，「画质」按钮永远不出现。
+                        // Item.gears 每项 = {标签, url, 大小}，这里转成 curGears 的 9 列格式。
+                        curGears.clear();
+                        curGearIdx = 0;
+                        synthGearMode = false;
+                        if(it.gears != null && it.gears.size() > 0){
+                            for(int gi = 0; gi < it.gears.size(); gi++){
+                                String[] g = it.gears.get(gi);
+                                if(g == null || g.length < 2) continue;
+                                String gu = g[1] == null ? "" : g[1];
+                                if(gu.length() == 0) continue;
+                                curGears.add(new String[]{
+                                    g[0] == null ? "" : g[0],   // 档位名
+                                    String.valueOf(30 - gi),    // 清晰度等级（已按码率降序）
+                                    "0", "0", "0",
+                                    "0", "0", "0",              // 宽/高/帧率未知，标签走 gear_name
+                                    gu
+                                });
+                            }
+                        }
+                        // 完全没有 bit_rate（少数作品）：按 vid 现拼 4 档兜底
+                        if(curGears.size() == 0){
+                            String vid0 = uriFromPlayUrl(it.playUrl);
+                            if(vid0.length() > 0) synthGears(vid0);
+                        }
+                        // BGM / 音乐：本地直连同样要灌，否则「转MP3」拿不到完整原曲，
+                        // 「BGM」按钮也不会出现（之前只在 render() 路径赋值）
+                        curBgm = it.hasMusic() ? it.musicUrl : "";
+                        curBgmTitle = it.musicTitle == null ? "" : it.musicTitle;
+                        // 原声：music.is_original=true 时走 originalUrl
+                        curOriginal = (it.originalUrl != null) ? it.originalUrl : "";
+                        curOriginalTitle = (it.originalTitle != null) ? it.originalTitle : "";
+                        curMusic = "";   // 抖音 music 是 BGM 片段，不当视频音轨用
+                        h.post(new Runnable(){ public void run(){
+                            if(btnMusic != null){
+                                boolean showBgm = (curBgm.length() > 0 || curOriginal.length() > 0)
+                                        && isShortVideoPlatform(curUrl == null ? "" : curUrl);
+                                btnMusic.setVisibility(showBgm ? View.VISIBLE : View.GONE);
+                            }
+                        }});
+                        DypLog.i("DY_LOCAL_GEARS n=" + curGears.size()
+                                + " synth=" + synthGearMode
+                                + (curGears.size() > 0 ? " best=" + gearLabel(0) : ""));
+                        dedupeGears();
                         String r = DyLocalParser.toText(it);
                         String[] md = DyLocalParser.toMedia(it);
                         DypLog.i("DY_LOCAL_RESULT_BEGIN\n" + r + "\nDY_LOCAL_RESULT_END");
                         o2(r, md[0], md[1], md[2]);
+                        // o2 内部会 showMediaNow；档位按钮的可见性在这里补一次
+                        h.post(new Runnable(){ public void run(){
+                            if(btnGear != null){
+                                if(curGears.size() > 1){
+                                    btnGear.setVisibility(View.VISIBLE);
+                                    btnGear.setText("画质 " + curGears.size());
+                                } else {
+                                    btnGear.setVisibility(View.GONE);
+                                }
+                            }
+                        }});
                         s("完成(抖音·本地)"
                             + (it.images.size() > 0 ? " " + it.images.size() + " 张图" : "")
                             + (it.hasLive() ? " 含实况" : ""));
@@ -15768,6 +17357,18 @@ if(MiscParser.isMiscUrl(url)){
                         String r = MiscParser.toText(it);
                         String[] md = MiscParser.toMedia(it);
                         DypLog.i("MISC_RESULT_BEGIN\n" + r + "\nMISC_RESULT_END");
+                        // 多档画质：轻量平台（AcFun/西瓜/微视…）gears 是 {label,url,w,h}
+                        applyGearsFrom(it.gears);
+                        syncGearBtn();
+                        // BGM：微视 feedsList 的 music 字段，灌 curBgm 才有 BGM 卡和按钮
+                        curMusic = "";
+                        if(it.musicUrl != null && it.musicUrl.length() > 0){
+                            curBgm = it.musicUrl;
+                            curBgmTitle = it.musicTitle;
+                        } else {
+                            curBgm = "";
+                            curBgmTitle = "";
+                        }
                         o2(r, md[0], md[1], md[2]);
                         s("完成(" + it.platform + ")");
                     } else {
@@ -15793,6 +17394,9 @@ if(MiscParser.isMiscUrl(url)){
                         String r = ToutiaoParser.toText(it);
                         String[] md = ToutiaoParser.toMedia(it);
                         DypLog.i("TT_RESULT_BEGIN\n" + r + "\nTT_RESULT_END");
+                        // 多档画质：头条 gears 是 {label,url,w,h}，灌入后「画质」按钮可用
+                        applyGearsFrom(it.gears);
+                        syncGearBtn();
                         o2(r, md[0], md[1], md[2]);
                         s("完成(头条)" + (it.hasVideo() ? " 视频" : "")
                             + (it.images.size() > 0 ? " " + it.images.size() + " 张图" : ""));
@@ -15819,6 +17423,9 @@ if(MiscParser.isMiscUrl(url)){
                         curDesc = it.title;
                         curCover = it.cover;
                         curPlay = it.playUrl;
+                        // 多档清晰度：腾讯 gears 是 {label,url,size}，灌入后「画质」按钮可用
+                        applyGearsFrom(it.gears);
+                        syncGearBtn();
                         StringBuilder sb = new StringBuilder();
                         sb.append("【平台】腾讯视频\n");
                         sb.append("【标题】").append(it.title).append("\n");
@@ -15843,6 +17450,44 @@ if(MiscParser.isMiscUrl(url)){
             }}).start();
             return;
         }
+        // 网易云音乐：歌手主页 / 歌单 / 专辑 → 列表页（纯 API 方案）
+        if(Music163Parser.isMusic163ListUrl(url)){
+            s("解析网易云音乐" + (url.contains("/artist") ? "歌手主页" : "歌单") + "...");
+            web.setVisibility(View.GONE);
+            new Thread(new Runnable(){ public void run(){
+                final Music163Parser.ListResult lr = Music163Parser.resolveList(url);
+                DypLog.i("M163L_DONE ok=" + lr.ok + " type=" + lr.type
+                    + " n=" + lr.tracks.size() + " total=" + lr.total
+                    + " title=" + lr.title + " err=" + lr.err);
+                h.post(new Runnable(){ public void run(){
+                    if(lr.ok && lr.tracks.size() > 0){
+                        webDone = true;
+                        java.util.List<ProfileParser.ProfileItem> items =
+                                new java.util.ArrayList<ProfileParser.ProfileItem>();
+                        for(int i = 0; i < lr.tracks.size(); i++){
+                            Music163Parser.ListTrack tk = lr.tracks.get(i);
+                            ProfileParser.ProfileItem it = new ProfileParser.ProfileItem();
+                            it.url = tk.songUrl();
+                            it.id = tk.id;
+                            it.title = tk.name;
+                            it.cover = tk.cover;
+                            it.plat = "网易云音乐";
+                            it.kind = ProfileParser.KIND_MUSIC;
+                            it.durSec = tk.durationMs / 1000;
+                            items.add(it);
+                        }
+                        m163ListSource = lr.typeLabel() + " · " + lr.title;
+                        showProfileList(items);
+                        s("完成(网易云" + lr.typeLabel() + ") " + lr.tracks.size() + " 首 · 已切到列表页");
+                    } else {
+                        s("网易云" + (url.contains("/artist") ? "歌手" : "歌单") + "解析失败："
+                                + (lr.err.length() > 0 ? lr.err : "无内容"));
+                        showHintToast("网易云解析失败，可能网络受限或内容已下架");
+                    }
+                }});
+            }}).start();
+            return;
+        }
         // 网易云音乐：纯 API 方案（官方元数据 + 第三方直链），不做本地协议逆向
         //   任何一步失败都会给出人话原因，不会假成功
         if(Music163Parser.canHandle(url)){
@@ -15859,9 +17504,30 @@ if(MiscParser.isMiscUrl(url)){
                         String r = Music163Parser.toText(sg);
                         String[] md = Music163Parser.toMedia(sg);
                         DypLog.i("M163_RESULT_BEGIN\n" + r + "\nM163_RESULT_END");
-curId = sg.id;
+                        curId = sg.id;
                         curDesc = sg.artist.length() > 0 ? sg.artist + " - " + sg.name : sg.name;
                         curCover = sg.cover;
+                        // 音质档灌入 curGears：网易云没有「画质」，这里借用档位机制
+                        // 让「画质」按钮变音质选择（无损 FLAC / 320 / 192 / 128）
+                        curGears.clear();
+                        curGearIdx = 0;
+                        synthGearMode = false;
+                        if(sg.tracks != null && sg.tracks.size() > 0){
+                            for(int ti = 0; ti < sg.tracks.size(); ti++){
+                                String[] tk = sg.tracks.get(ti);
+                                if(tk == null || tk.length < 2) continue;
+                                String tu = tk[1] == null ? "" : tk[1];
+                                if(tu.length() == 0) continue;
+                                curGears.add(new String[]{
+                                    tk[0] == null ? "" : tk[0],
+                                    String.valueOf(30 - ti), "0", "0", "0",
+                                    "0", "0", "0", tu
+                                });
+                            }
+                        }
+                        DypLog.i("M163_TRACKS n=" + curGears.size());
+                        dedupeGears();   // 音质档去重：同标签/同地址只留一条
+                        syncGearBtn();
                         o2(r, md[0], md[1], md[2]);
                         String q = sg.playBr;
                         if("797".equals(q) || "999".equals(q)) q = "无损";
@@ -15872,6 +17538,337 @@ curId = sg.id;
                         String why = sg.err.length() > 0 ? sg.err : "该歌曲暂无可下载音频";
                         s("网易云解析失败");
                         showResultErrorCard(sg.name, why);
+                    }
+                }});
+            }}).start();
+            return;
+        }
+        // 汽水音乐：走 BugPk-Api 第三方接口（免 Cookie，录音室/无损/搜索）
+        if(QishuiParser.canHandle(url)){
+            s("解析汽水音乐...");
+            web.setVisibility(View.GONE);
+            new Thread(new Runnable(){ public void run(){
+                final QishuiParser.Song sg = QishuiParser.resolve(MainActivity.this, url);
+                DypLog.i("QS_DONE ok=" + sg.ok + " name=" + sg.name
+                    + " singer=" + sg.singer + " mv=" + sg.isMv
+                    + " fmt=" + sg.format + " err=" + sg.err.replace("\n", " | "));
+                h.post(new Runnable(){ public void run(){
+                    if(sg.ok){
+                        webDone = true;
+                        String r = QishuiParser.toText(sg);
+                        String[] md = QishuiParser.toMedia(sg);
+                        DypLog.i("QS_RESULT_BEGIN\n" + r + "\nQS_RESULT_END");
+                        curId = sg.id;
+                        curDesc = sg.singer.length() > 0 ? sg.singer + " - " + sg.name : sg.name;
+                        curCover = sg.cover;
+                        // 标记当前目标是汽水音乐 / MV，下载分类与「音质/画质」文案都靠它
+                        curIsQishui = true;
+                        curIsMv = sg.isMv;
+                        curPlatOverride = "汽水音乐";
+                        // 音质/画质档灌入 curGears（复用档位机制，多档可挑）
+                        curGears.clear();
+                        curGearIdx = 0;
+                        synthGearMode = false;
+                        if(sg.tracks != null && sg.tracks.size() > 0){
+                            for(int ti = 0; ti < sg.tracks.size(); ti++){
+                                String[] tk = sg.tracks.get(ti);
+                                if(tk == null || tk.length < 2) continue;
+                                String tu = tk[1] == null ? "" : tk[1];
+                                if(tu.length() == 0) continue;
+                                // [2] 码率列：音乐类不用码率，借它存 format（flac/wav/m4a），
+                                // 下载扩展名按 format 定，不猜 URL（汽水 flac 档 URL 是 mime_type=video_mp4）
+                                String fmt = (tk.length > 2 && tk[2] != null) ? tk[2] : "";
+                                curGears.add(new String[]{
+                                    tk[0] == null ? "" : tk[0],
+                                    String.valueOf(30 - ti), fmt, "0", "0",
+                                    "0", "0", "0", tu
+                                });
+                            }
+                        }
+                        DypLog.i("QS_TRACKS n=" + curGears.size());
+                        dedupeGears();
+                        syncGearBtn();
+                        o2(r, md[0], md[1], md[2]);
+                        s("完成(汽水音乐)" + (sg.playLabel.length() > 0 ? " " + sg.playLabel : ""));
+                    } else {
+                        String why = sg.err.length() > 0 ? sg.err : "该曲目暂无可下载音源";
+                        s("汽水音乐解析失败");
+                        showResultErrorCard(sg.name, why);
+                    }
+                }});
+            }}).start();
+            return;
+        }
+        // ===== 音乐歌手主页：酷狗 / 酷我（进「列表」页，逐首可解析/下载） =====
+        if(KgArtistParser.isKgArtistUrl(url)){
+            s("解析酷狗歌手主页...");
+            web.setVisibility(View.GONE);
+            new Thread(new Runnable(){ public void run(){
+                final KgArtistParser.Result ar = KgArtistParser.resolve(url);
+                DypLog.i("KGARTIST_DONE ok=" + ar.ok + " name=" + ar.artistName
+                    + " n=" + ar.songs.size() + " err=" + ar.err);
+                h.post(new Runnable(){ public void run(){
+                    if(!ar.ok || ar.songs.isEmpty()){
+                        s("酷狗歌手主页解析失败");
+                        showHintToast(ar.err.length() > 0 ? ar.err : "未解析到歌曲");
+                        return;
+                    }
+                    final java.util.List<ProfileParser.ProfileItem> items =
+                        new java.util.ArrayList<ProfileParser.ProfileItem>();
+                    for(int i=0;i<ar.songs.size();i++){
+                        KgArtistParser.Song k = ar.songs.get(i);
+                        ProfileParser.ProfileItem pi = new ProfileParser.ProfileItem();
+                        pi.id = k.hash;
+                        pi.plat = "酷狗音乐";
+                        pi.title = (k.artist.length() > 0 ? k.artist + " - " : "") + k.name;
+                        pi.url = "https://www.kugou.com/song/#hash=" + k.hash;
+                        pi.durSec = k.durationSec;
+                        items.add(pi);
+                    }
+                    webDone = true;
+                    showProfileList(items);
+                    switchTab(1);
+                    s("完成(酷狗歌手 " + ar.artistName + " · " + items.size() + " 首)");
+                    showHintToast("已列出 " + items.size() + " 首，点「下载」解析直链");
+                }});
+            }}).start();
+            return;
+        }
+        if(KwArtistParser.isKwArtistUrl(url)){
+            s("解析酷我歌手主页...");
+            web.setVisibility(View.GONE);
+            new Thread(new Runnable(){ public void run(){
+                final KwArtistParser.Result ar = KwArtistParser.resolve(url);
+                DypLog.i("KWARTIST_DONE ok=" + ar.ok + " name=" + ar.artistName
+                    + " n=" + ar.songs.size() + " err=" + ar.err);
+                h.post(new Runnable(){ public void run(){
+                    if(!ar.ok || ar.songs.isEmpty()){
+                        s("酷我歌手主页解析失败");
+                        showHintToast(ar.err.length() > 0 ? ar.err : "未解析到歌曲");
+                        return;
+                    }
+                    final java.util.List<ProfileParser.ProfileItem> items =
+                        new java.util.ArrayList<ProfileParser.ProfileItem>();
+                    for(int i=0;i<ar.songs.size();i++){
+                        KwArtistParser.Song k = ar.songs.get(i);
+                        ProfileParser.ProfileItem pi = new ProfileParser.ProfileItem();
+                        pi.id = k.id;
+                        pi.plat = "酷我音乐";
+                        pi.title = (k.artist.length() > 0 ? k.artist + " - " : "") + k.name;
+                        pi.url = "https://www.kuwo.cn/yinyue/" + k.id;
+                        items.add(pi);
+                    }
+                    webDone = true;
+                    showProfileList(items);
+                    switchTab(1);
+                    s("完成(酷我歌手 " + ar.artistName + " · " + items.size() + " 首)");
+                    showHintToast("已列出 " + items.size() + " 首，点「下载」解析直链");
+                }});
+            }}).start();
+            return;
+        }
+        // QQ音乐：残像 API（免登录，flac/320/128/m4a 多档）
+        if(QqMusicParser.canHandle(url)){
+            s("解析QQ音乐...");
+            web.setVisibility(View.GONE);
+            new Thread(new Runnable(){ public void run(){
+                final QqMusicParser.Song sg = QqMusicParser.resolve(MainActivity.this, url);
+                DypLog.i("QQM_DONE ok=" + sg.ok + " name=" + sg.name
+                    + " artist=" + sg.artist + " n=" + sg.tracks.size()
+                    + " err=" + sg.err.replace("\n", " | "));
+                h.post(new Runnable(){ public void run(){
+                    if(sg.ok){
+                        webDone = true;
+                        String r = QqMusicParser.toText(sg);
+                        String[] md = QqMusicParser.toMedia(sg);
+                        DypLog.i("QQM_RESULT_BEGIN\n" + r + "\nQQM_RESULT_END");
+                        curId = sg.id;
+                        curDesc = sg.artist.length() > 0 ? sg.artist + " - " + sg.name : sg.name;
+                        curCover = sg.cover;
+                        curIsQqMusic = true;
+                        curIsMv = false;
+                        curPlatOverride = "QQ音乐";
+                        curGears.clear();
+                        curGearIdx = 0;
+                        synthGearMode = false;
+                        if(sg.tracks != null && sg.tracks.size() > 0){
+                            for(int ti = 0; ti < sg.tracks.size(); ti++){
+                                String[] tk = sg.tracks.get(ti);
+                                if(tk == null || tk.length < 2) continue;
+                                String tu = tk[1] == null ? "" : tk[1];
+                                if(tu.length() == 0) continue;
+                                String fmt = (tk.length > 2 && tk[2] != null) ? tk[2] : "";
+                                curGears.add(new String[]{
+                                    tk[0] == null ? "" : tk[0],
+                                    String.valueOf(30 - ti), fmt, "0", "0",
+                                    "0", "0", "0", tu
+                                });
+                            }
+                        }
+                        DypLog.i("QQM_TRACKS n=" + curGears.size());
+                        dedupeGears();
+                        syncGearBtn();
+                        o2(r, md[0], md[1], md[2]);
+                        s("完成(QQ音乐)" + (sg.playLabel.length() > 0 ? " " + sg.playLabel : ""));
+                    } else {
+                        String why = sg.err.length() > 0 ? sg.err : "该歌曲暂无可下载音源";
+                        s("QQ音乐解析失败");
+                        showResultErrorCard(sg.name, why);
+                    }
+                }});
+            }}).start();
+            return;
+        }
+        // 酷狗音乐：残像 API（免登录，master/hires/flac/320/128 多档）
+        if(KgMusicParser.canHandle(url)){
+            s("解析酷狗音乐...");
+            web.setVisibility(View.GONE);
+            new Thread(new Runnable(){ public void run(){
+                final KgMusicParser.Song sg = KgMusicParser.resolve(MainActivity.this, url);
+                DypLog.i("KGM_DONE ok=" + sg.ok + " name=" + sg.name
+                    + " artist=" + sg.artist + " n=" + sg.tracks.size()
+                    + " err=" + sg.err.replace("\n", " | "));
+                h.post(new Runnable(){ public void run(){
+                    if(sg.ok){
+                        webDone = true;
+                        String r = KgMusicParser.toText(sg);
+                        String[] md = KgMusicParser.toMedia(sg);
+                        DypLog.i("KGM_RESULT_BEGIN\n" + r + "\nKGM_RESULT_END");
+                        curId = sg.id;
+                        curDesc = sg.artist.length() > 0 ? sg.artist + " - " + sg.name : sg.name;
+                        curCover = sg.cover;
+                        curIsKgMusic = true;
+                        curIsMv = false;
+                        curPlatOverride = "酷狗音乐";
+                        curGears.clear();
+                        curGearIdx = 0;
+                        synthGearMode = false;
+                        if(sg.tracks != null && sg.tracks.size() > 0){
+                            for(int ti = 0; ti < sg.tracks.size(); ti++){
+                                String[] tk = sg.tracks.get(ti);
+                                if(tk == null || tk.length < 2) continue;
+                                String tu = tk[1] == null ? "" : tk[1];
+                                if(tu.length() == 0) continue;
+                                String fmt = (tk.length > 2 && tk[2] != null) ? tk[2] : "";
+                                curGears.add(new String[]{
+                                    tk[0] == null ? "" : tk[0],
+                                    String.valueOf(30 - ti), fmt, "0", "0",
+                                    "0", "0", "0", tu
+                                });
+                            }
+                        }
+                        DypLog.i("KGM_TRACKS n=" + curGears.size());
+                        dedupeGears();
+                        syncGearBtn();
+                        o2(r, md[0], md[1], md[2]);
+                        s("完成(酷狗音乐)" + (sg.playLabel.length() > 0 ? " " + sg.playLabel : ""));
+                    } else {
+                        String why = sg.err.length() > 0 ? sg.err : "该歌曲暂无可下载音源";
+                        s("酷狗音乐解析失败");
+                        showResultErrorCard(sg.name, why);
+                    }
+                }});
+            }}).start();
+            return;
+        }
+        // 酷我音乐：残像 API（免登录，flac/320/128 多档）
+        if(KwMusicParser.canHandle(url)){
+            s("解析酷我音乐...");
+            web.setVisibility(View.GONE);
+            new Thread(new Runnable(){ public void run(){
+                final KwMusicParser.Song sg = KwMusicParser.resolve(MainActivity.this, url);
+                DypLog.i("KWM_DONE ok=" + sg.ok + " name=" + sg.name
+                    + " n=" + sg.tracks.size()
+                    + " err=" + sg.err.replace("\n", " | "));
+                h.post(new Runnable(){ public void run(){
+                    if(sg.ok){
+                        webDone = true;
+                        String r = KwMusicParser.toText(sg);
+                        String[] md = KwMusicParser.toMedia(sg);
+                        DypLog.i("KWM_RESULT_BEGIN\n" + r + "\nKWM_RESULT_END");
+                        curId = sg.id;
+                        curDesc = sg.artist.length() > 0 ? sg.artist + " - " + sg.name : sg.name;
+                        curCover = sg.cover;
+                        curIsKwMusic = true;
+                        curIsMv = false;
+                        curPlatOverride = "酷我音乐";
+                        curGears.clear();
+                        curGearIdx = 0;
+                        synthGearMode = false;
+                        if(sg.tracks != null && sg.tracks.size() > 0){
+                            for(int ti = 0; ti < sg.tracks.size(); ti++){
+                                String[] tk = sg.tracks.get(ti);
+                                if(tk == null || tk.length < 2) continue;
+                                String tu = tk[1] == null ? "" : tk[1];
+                                if(tu.length() == 0) continue;
+                                String fmt = (tk.length > 2 && tk[2] != null) ? tk[2] : "";
+                                curGears.add(new String[]{
+                                    tk[0] == null ? "" : tk[0],
+                                    String.valueOf(30 - ti), fmt, "0", "0",
+                                    "0", "0", "0", tu
+                                });
+                            }
+                        }
+                        DypLog.i("KWM_TRACKS n=" + curGears.size());
+                        dedupeGears();
+                        syncGearBtn();
+                        o2(r, md[0], md[1], md[2]);
+                        s("完成(酷我音乐)" + (sg.playLabel.length() > 0 ? " " + sg.playLabel : ""));
+                    } else {
+                        String why = sg.err.length() > 0 ? sg.err : "该歌曲暂无可下载音源";
+                        s("酷我音乐解析失败");
+                        showResultErrorCard(sg.name, why);
+                    }
+                }});
+            }}).start();
+            return;
+        }
+        // Apple Music：残像 API（音频上游 401 拒签时降级出元数据）
+        if(AppleMusicParser.canHandle(url)){
+            s("解析Apple Music...");
+            web.setVisibility(View.GONE);
+            new Thread(new Runnable(){ public void run(){
+                final AppleMusicParser.Song sg = AppleMusicParser.resolve(MainActivity.this, url);
+                DypLog.i("AMM_DONE ok=" + sg.ok + " name=" + sg.name
+                    + " v=" + sg.hasMedia() + " err=" + sg.err.replace("\n", " | "));
+                h.post(new Runnable(){ public void run(){
+                    // 有元数据（哪怕没音频直链）也渲染，明确告知上游状态
+                    webDone = true;
+                    String r = AppleMusicParser.toText(sg);
+                    String[] md = AppleMusicParser.toMedia(sg);
+                    DypLog.i("AMM_RESULT_BEGIN\n" + r + "\nAMM_RESULT_END");
+                    curId = sg.id;
+                    curDesc = sg.artist.length() > 0 ? sg.artist + " - " + sg.name : sg.name;
+                    curCover = sg.cover;
+                    curIsAmMusic = true;
+                    curIsMv = false;
+                    curPlatOverride = "Apple Music";
+                    curGears.clear();
+                    curGearIdx = 0;
+                    synthGearMode = false;
+                    if(sg.tracks != null && sg.tracks.size() > 0){
+                        for(int ti = 0; ti < sg.tracks.size(); ti++){
+                            String[] tk = sg.tracks.get(ti);
+                            if(tk == null || tk.length < 2) continue;
+                            String tu = tk[1] == null ? "" : tk[1];
+                            if(tu.length() == 0) continue;
+                            String fmt = (tk.length > 2 && tk[2] != null) ? tk[2] : "";
+                            curGears.add(new String[]{
+                                tk[0] == null ? "" : tk[0],
+                                String.valueOf(30 - ti), fmt, "0", "0",
+                                "0", "0", "0", tu
+                            });
+                        }
+                    }
+                    DypLog.i("AMM_TRACKS n=" + curGears.size());
+                    dedupeGears();
+                    syncGearBtn();
+                    o2(r, md[0], md[1], md[2]);
+                    if(sg.ok){
+                        s("完成(Apple Music)");
+                    } else {
+                        s("Apple Music 元数据已出，音频上游暂不可用");
+                        showHintToast("Apple Music 音频上游故障（401），仅元数据可用");
                     }
                 }});
             }}).start();
@@ -15904,11 +17901,61 @@ curId = sg.id;
             }}).start();
             return;
         }
-        // 豆包：分享页 JSON + get_play_info（本地）
+        // 豆包：优先走 BugPk-Api（免 Cookie 直取视频/图集），失败回退本地 DoubaoParser
         if(DoubaoParser.isDoubaoUrl(url)){
             s("解析豆包...");
             web.setVisibility(View.GONE);
             new Thread(new Runnable(){ public void run(){
+                final DoubaoApiParser.Item ai = DoubaoApiParser.resolve(MainActivity.this, url);
+                DypLog.i("DB_API_DONE ok=" + ai.ok + " v=" + ai.hasVideo()
+                    + " imgs=" + ai.images.size() + " err=" + ai.err);
+                if(ai.ok){
+                    h.post(new Runnable(){ public void run(){
+                        webDone = true;
+                        String r = DoubaoApiParser.toText(ai);
+                        String[] md = DoubaoApiParser.toMedia(ai);
+                        DypLog.i("DB_API_RESULT_BEGIN\n" + r + "\nDB_API_RESULT_END");
+                        curId = ai.id;
+                        curDesc = ai.title.length() > 0 ? ai.title : ai.desc;
+                        curCover = ai.cover;
+                        // 豆包 CDN 与抖音/汽水共享域名，下载入队必须强制平台名，
+                        // 否则视频落「其他」、图集落「抖音」目录
+                        curPlatOverride = "豆包";
+                        // 画质档灌入 curGears
+                        curGears.clear();
+                        curGearIdx = 0;
+                        synthGearMode = false;
+                        if(ai.gears != null && ai.gears.size() > 0){
+                            for(int gi = 0; gi < ai.gears.size(); gi++){
+                                String[] g = ai.gears.get(gi);
+                                if(g == null || g.length < 2) continue;
+                                String gu = g[1] == null ? "" : g[1];
+                                if(gu.length() == 0) continue;
+                                curGears.add(new String[]{
+                                    g[0] == null ? "" : g[0],
+                                    String.valueOf(30 - gi), "0", "0", "0",
+                                    "0", "0", "0", gu
+                                });
+                            }
+                        }
+                        syncGearBtn();
+                        // BGM：豆包 music.url 灌 curBgm
+                        curMusic = "";
+                        if(ai.hasMusic()){
+                            curBgm = ai.musicUrl;
+                            curBgmTitle = ai.musicTitle.length() > 0 ? ai.musicTitle : ai.title;
+                        } else {
+                            curBgm = "";
+                            curBgmTitle = "";
+                        }
+                        o2(r, md[0], md[1], md[2]);
+                        s("完成(豆包·API)" + (ai.hasVideo() ? " 视频" : "")
+                            + (ai.images.size() > 0 ? " " + ai.images.size() + " 张图" : ""));
+                    }});
+                    return;
+                }
+                DypLog.i("DB_API_MISS → 本地回退");
+                // 回退本地 DoubaoParser
                 final DoubaoParser.DbItem it = DoubaoParser.resolve(url);
                 DypLog.i("DB_DONE err=" + it.err + " ok=" + it.ok
                     + " v=" + it.hasVideo() + " imgs=" + it.images.size());
@@ -15918,6 +17965,20 @@ curId = sg.id;
                         String r = DoubaoParser.toText(it);
                         String[] md = DoubaoParser.toMedia(it);
                         DypLog.i("DB_RESULT_BEGIN\n" + r + "\nDB_RESULT_END");
+                        // 与 BugPk 通道一致：豆包 CDN 域名共享，下载必须强制平台名
+                        curPlatOverride = "豆包";
+                        // 豆包 gears（原画档）：灌入后画质按钮可切
+                        applyGearsFrom(it.gears);
+                        syncGearBtn();
+                        // BGM：豆包 audioUrl 是作品独立音轨，灌 curBgm 才有 BGM 卡和按钮
+                        curMusic = "";
+                        if(it.hasAudio()){
+                            curBgm = it.audioUrl;
+                            curBgmTitle = it.title;
+                        } else {
+                            curBgm = "";
+                            curBgmTitle = "";
+                        }
                         o2(r, md[0], md[1], md[2]);
                         s("完成(豆包)" + (it.hasVideo() ? " 视频" : "")
                             + (it.images.size() > 0 ? " " + it.images.size() + " 张图" : ""));
@@ -15944,6 +18005,9 @@ curId = sg.id;
                         String r = XhsParser.toText(n);
                         String[] md = XhsParser.toMedia(n);
                         DypLog.i("XHS_RESULT_BEGIN\n" + r + "\nXHS_RESULT_END");
+                        // 多档画质：小红书 gears 是 {label,url,w,h}
+                        applyGearsFrom(n.gears);
+                        syncGearBtn();
                         o2(r, md[0], md[1], md[2]);
                         s("完成(小红书)" + (n.hasVideo() ? " 视频" : "")
                             + (n.images.size() > 0 ? " " + n.images.size() + " 张图" : ""));
@@ -15970,6 +18034,9 @@ curId = sg.id;
                         String r = WeiboParser.toText(v);
                         String[] md = WeiboParser.toMedia(v);
                         DypLog.i("WB_RESULT_BEGIN\n" + r + "\nWB_RESULT_END");
+                        // 多档画质：微博 gears 是 {label,url,w,h}
+                        applyGearsFrom(v.gears);
+                        syncGearBtn();
                         o2(r, md[0], md[1], md[2]);
                         s("完成(微博)" + (v.hasVideo() ? " 视频" : "")
                             + (v.hasImages() ? " " + v.images.size() + " 张图" : ""));
@@ -15994,6 +18061,9 @@ curId = sg.id;
                 h.post(new Runnable(){ public void run(){
                     if(v.ok()){
                         webDone = true;
+                        // 多档画质：B站 DASH 收集了全部视频档，灌入后「画质」按钮可切
+                        applyGearsFrom(BiliParser.dashGears);
+                        syncGearBtn();
                         String r = render(BiliParser.toResultJson(v));
                         DypLog.i("RESULT_BEGIN\n" + r + "\nRESULT_END");
                         o(r);
@@ -16045,6 +18115,77 @@ curId = sg.id;
         // 主页列表：B 站空间（本地 wbi）/ YouTube @频道 / TikTok @用户 / X 用户名主页
         if(isProfileUrl(url)){
             final String biliMid = extractBiliMid(url);
+            // 【抖音主页 → 手动翻页采集】
+            // 自动翻页有两条路都不行：
+            //   1) 1x1 隐藏 WebView 滚动：虚拟列表判定未接近底部，永不请求下一页；
+            //   2) 自建签名翻第 2 页：服务端固定回 {"status_code":0}，重试还会把账号打到掉线。
+            // 所以直接把主页铺到屏幕上，用户自己滑几下，页面自己翻页自己签名，
+            // 我们旁路拦 aweme_list，用户点「完成」时统一出结果。
+            if(ZhcnHomeParser.isDyHomeUrl(url)){
+                DypLog.i("HOMELIST_DY_MANUAL " + (url == null ? "" : url.substring(0, Math.min(90, url.length()))));
+                s("打开抖音主页，请往下滑动加载作品…");
+                h.post(new Runnable(){ public void run(){ startDyManualCollect(url); }});
+                return;
+            }
+            // 快手主页：优先走臻想 API（一次拿全量作品，免 WebView 翻页）
+            DypLog.i("HOMELIST_ROUTE dy=" + ZhcnHomeParser.isDyHomeUrl(url)
+                + " ks=" + ZhcnHomeParser.isKsHomeUrl(url) + " url="
+                + (url == null ? "" : url.substring(0, Math.min(90, url.length()))));
+            if(ZhcnHomeParser.isDyHomeUrl(url) || ZhcnHomeParser.isKsHomeUrl(url)){
+                final boolean isDy = ZhcnHomeParser.isDyHomeUrl(url);
+                s(isDy ? "解析抖音主页（API）..." : "解析快手主页（API）...");
+                web.setVisibility(View.GONE);
+                new Thread(new Runnable(){ public void run(){
+                    final ZhcnHomeParser.HomeResult hr = isDy
+                        ? ZhcnHomeParser.resolveDy(MainActivity.this, url)
+                        : ZhcnHomeParser.resolveKs(MainActivity.this, url, "", 0);
+                    DypLog.i("HOMELIST_API ok=" + hr.ok + " n=" + hr.items.size()
+                        + " raw=" + hr.rawCount + " author=" + hr.author
+                        + " err=" + hr.err.replace("\n", " | "));
+                    if(hr.ok && hr.items.size() > 0){
+                        final java.util.List<ProfileParser.ProfileItem> items =
+                            new java.util.ArrayList<ProfileParser.ProfileItem>();
+                        for(int i = 0; i < hr.items.size(); i++){
+                            ZhcnHomeParser.HomeItem hi = hr.items.get(i);
+                            ProfileParser.ProfileItem pi = new ProfileParser.ProfileItem();
+                            pi.id = hi.id;
+                            pi.title = hi.title;
+                            pi.cover = hi.cover;
+                            pi.directUrl = hi.playUrl;
+                            pi.durSec = hi.durationSec;
+                            pi.plat = isDy ? "抖音" : "快手";
+                            pi.url = hi.playUrl.length() > 0 ? hi.playUrl
+                                    : (isDy ? "https://www.douyin.com/" : "https://www.kuaishou.com/");
+                            // 图集：ProfileItem.imgs 是 List<String>
+                            for(int k = 0; k < hi.images.size(); k++){
+                                pi.imgs.add(hi.images.get(k));
+                            }
+                            pi.isImage = hi.images.size() > 0 && hi.playUrl.length() == 0;
+                            pi.kind = pi.isImage ? ProfileParser.KIND_IMAGE
+                                    : (hi.playUrl.length() > 0 ? ProfileParser.KIND_VIDEO
+                                        : ProfileParser.KIND_UNKNOWN);
+                            items.add(pi);
+                        }
+                        h.post(new Runnable(){ public void run(){
+                            webDone = true;
+                            showProfileList(items);
+                            switchTab(1);
+                            s("完成(" + (isDy ? "抖音" : "快手") + "主页·API) " + items.size() + " 条");
+                            showHintToast((isDy ? "抖音" : "快手") + "主页 " + items.size() + " 条已列到「列表」页");
+                        }});
+                        return;
+                    }
+                    // API 未命中：抖音/快手都回退原 WebView 主页链路，不让新接口故障拖垮旧能力
+                    DypLog.i("HOMELIST_API_MISS → 回退 WebView");
+                    h.post(new Runnable(){ public void run(){
+                        s((isDy ? "抖音" : "快手") + "主页 API 未命中，改用网页模式...");
+                    }});
+                    h.postDelayed(new Runnable(){ public void run(){
+                        startProfileWebView(url);
+                    }}, 80);
+                }}).start();
+                return;
+            }
             // X（Twitter）主页：本地直连 syndication（无服务器，吃手机代理），
             // 敏感账号 syndication 返回空 → 回退 WebView 收集
             if(XParser.isXUrl(url)){
@@ -16090,20 +18231,8 @@ curId = sg.id;
                             // 回退 WebView 收集
                             DypLog.i("INS_PROFILE_WEBVIEW_FALLBACK " + err);
                             s("IG 接口受限，改用网页收集…");
-                            profileMode = true;
-                            webDone = false;
-                            synchronized(profileCollected){ profileCollected.clear(); } profilePage = 0;
-                    // 主页/合集解析：先自动清空列表（批量模式下不清，否则会把自己收集的结果清掉）
-                    if(!batchCollectMode){
-                        synchronized(batchCollected){ batchCollected.clear(); }
-                        // 同步删掉落盘文件，否则重启后旧批量结果又冒出来
-                        try{ java.io.File f = batchListFile(); if(f != null && f.exists()) f.delete(); }catch(Throwable t){}
-                    }
-                            synchronized(profileSeen){ profileSeen.clear(); }
                             injectInsCookiesToWebView();
-                            setupWebView();
-                            web.setVisibility(View.VISIBLE);
-                            web.loadUrl(url);
+                            startProfileWebView(url);
                             switchTab(1);
                         }
                     }});
@@ -16156,16 +18285,19 @@ curId = sg.id;
             }
             s("解析主页列表...");
             web.setVisibility(View.GONE);
+            final int catalogGeneration = ytRequestGeneration;
             new Thread(new Runnable(){ public void run(){
                 final java.util.List<ProfileParser.ProfileItem> list = ProfileParser.resolveProfile(MainActivity.this, url);
                 final String err = ProfileParser.lastErr;
                 h.post(new Runnable(){ public void run(){
+                    if(isDestroyed() || isFinishing() || catalogGeneration != ytRequestGeneration) return;
                     DypLog.i("PROFILE_LIST size=" + (list != null ? list.size() : -1) + " err=" + err);
                     if(list != null && !list.isEmpty()){
                         webDone = true;
                         try{
                             showProfileList(list);
                             switchTab(1); // 切到列表页签
+                            if(YtParser.isYtUrl(url)) s("YouTube 频道 · 公开页面首批 " + list.size() + " 条");
                         }catch(Throwable t){
                             DypLog.i("SHOW_PROFILE_ERR " + t);
                             s("列表渲染失败");
@@ -16178,15 +18310,17 @@ curId = sg.id;
             }}).start();
             return;
         }
-        // YouTube：走服务器解析（yt-dlp dump-json 拿 googlevideo 直链，不走下载缓存）
+        // YouTube 单视频与列表都从手机网络读取。
         if(YtParser.isYtUrl(url)){
-            s("解析 YouTube...");
+            final int ytGeneration = ytRequestGeneration;
+            s("正在读取 YouTube 页面并检查媒体…");
             web.setVisibility(View.GONE);
             new Thread(new Runnable(){ public void run(){
                 final YtParser.YtVideo v = YtParser.resolve(MainActivity.this, url);
                 DypLog.i("YT_RESULT err=" + v.err + " ok=" + v.ok()
                         + " id=" + v.id + " items=" + v.items.size());
                 h.post(new Runnable(){ public void run(){
+                    if(isFinishing() || isDestroyed() || ytGeneration != ytRequestGeneration || !url.equals(curUrl)) return;
                     if(v.isPlaylist()){
                         webDone = true;
                         showYtPlaylist(v);
@@ -16194,16 +18328,9 @@ curId = sg.id;
                     }
                     if(v.ok()){
                         webDone = true;
-                        // 保存 direct 直链（下载优先走本机代理直连，比服务器中转快）
-                        if(v.videoUrl != null && (v.videoUrl.contains("googlevideo") || v.videoUrl.contains("videoplayback"))){
-                            ytDirectPlay = v.videoUrl;
-                            ytDirectAudio = v.audioUrl != null ? v.audioUrl : "";
-                        } else {
-                            ytDirectPlay = "";
-                            ytDirectAudio = "";
-                        }
+                        applyYtTracks(v);
                         String r = render(v.toResultJson());
-                        DypLog.i("RESULT_BEGIN\n" + r + "\nRESULT_END");
+                        DypLog.i("YT_READY id=" + v.id + " gears=" + v.gears.size());
                         o(r);
                         s("完成(YouTube)");
                         // 主页列表「下载」入口：解析成功后自动入下载队列
@@ -16211,23 +18338,24 @@ curId = sg.id;
                             final String tag = pendingAutoDlTag;
                             pendingAutoDlTag = "";
                             pendingAutoDlIdx = -1;
-                            // 下载走服务器流式中转（直链绑解析 IP，手机直连 403）
-                            String srv = effSrvS(MainActivity.this);
-                            final String dl = (srv.length() > 0 && v.id.length() > 0)
-                                    ? srv + "/api/yt/stream?id=" + v.id + "&uid=" + ytUid(MainActivity.this)
-                                    : "";
-                            if(dl.length() > 0){
-                                enqueueDownload(dl, tag, "mp4", "视频");
+                            autoFired = true;
+                            int ytPref = gearPreferIdx();
+                            String media = ytPref >= 0 && !gearUrl(ytPref).isEmpty() ? gearUrl(ytPref) : v.videoUrl;
+                            if(enqueueYoutube(media, tag, v.id, v.title)){
                                 showHintToast("已加入下载队列：" + tag);
                             }
                         }
-                        if(!v.subUsable){
-                            showHintToast("服务器代理流量：" + (v.subReason.length() > 0
-                                    ? v.subReason : "不可用"));
-                        }
                     } else {
-                        s("YouTube 解析失败");
-                        showHintToast(v.err.length() > 0 ? v.err : "YouTube 解析失败");
+                        webDone = true;
+                        boolean waitingDownload = !pendingAutoDlTag.isEmpty();
+                        if(waitingDownload){ pendingAutoDlTag = ""; pendingAutoDlIdx = -1; }
+                        if(!batchSilent && !batchRunning && !waitingDownload && System.currentTimeMillis() >= floatDlUntil
+                                && !YtParser.embedUrl(v.id).isEmpty() && !Thread.currentThread().isInterrupted()){
+                            showYtOptions(v);
+                        }else{
+                            s("YouTube 解析失败");
+                            showHintToast(v.err.isEmpty() ? "YouTube 解析失败" : v.err);
+                        }
                     }
                 }});
             }}).start();
@@ -16243,24 +18371,31 @@ curId = sg.id;
         }
         // Instagram：本地带 Cookie 直连优先（走用户网络），失败再服务器兜底
         if(InsParser.isInsUrl(url) && InsParser.extractCode(url).length() > 0){
-            final boolean srvOk = ProxyPolicy.builtinOn(this);
             s("解析 Instagram...");
             web.setVisibility(View.GONE);
             new Thread(new Runnable(){ public void run(){
                 final InsParser.InsMedia v = InsParser.resolve(MainActivity.this, url, true);
                 DypLog.i("INS_RESULT err=" + v.err + " ok=" + v.ok()
                         + " code=" + v.code + " kind=" + v.kind + " local=" + v.local
-                        + " video=" + v.isVideo + " srvOn=" + srvOk);
+                        + " video=" + v.isVideo);
                 h.post(new Runnable(){ public void run(){
+                    if(!v.local || ("reel".equals(v.kind) && !v.isVideo)
+                            || v.gears.isEmpty()){
+                        startInsWebCapture(url, v);
+                        return;
+                    }
                     if(v.ok()){
                         webDone = true;
                         String r = render(InsParser.toResultJson(v));
                         DypLog.i("RESULT_BEGIN\n" + r + "\nRESULT_END");
                         o(r);
                         if(v.isVideo){
-                            s("完成(IG 视频)" + (v.local ? " · 本地直连" : " · 服务器中转"));
+                            s("完成(IG 视频) · 本地直连");
                         } else {
-                            s("完成(IG 图文)" + (v.local ? " · 本地直连" : ""));
+                            int imgN = (v.images != null && v.images.length() > 0)
+                                    ? v.images.split("\\|").length : 1;
+                            s("完成(IG 图文" + (imgN > 1 ? " " + imgN + " 张" : "") + ")"
+                                + (v.local ? " · 本地直连" : ""));
                         }
                     } else {
                         s("Instagram 解析失败");
@@ -16286,8 +18421,6 @@ curId = sg.id;
                 h.post(new Runnable(){ public void run(){
                     if(v.ok()){
                         webDone = true;
-                        xSrvUsable = v.serverUsable;
-                        xSrvReason = v.serverReason;
                         String r = render(v.toResultJson());
                         DypLog.i("RESULT_BEGIN\n" + r + "\nRESULT_END");
                         o(r);
@@ -16301,29 +18434,6 @@ curId = sg.id;
                         } else {
                             s("完成(X) 纯文字推");
                         }
-                        // 机场流量提醒：服务器中转不可用时告知用户
-                        if(!v.serverUsable){
-                            showHintToast("服务器代理流量：" + (v.serverReason.length() > 0
-                                    ? v.serverReason : "不可用") + "，下载请关闭内置代理走自己的网络");
-                        }
-                    } else if(!v.ok() && v.cardUrl.length() > 0){
-                        // 纯卡片推（无媒体但有外链）：走服务器外链深挖
-                        s("推文无媒体，正在解析外链卡片…");
-                        new Thread(new Runnable(){ public void run(){
-                            final String r = resolveCardLink(v.cardUrl);
-                            h.post(new Runnable(){ public void run(){
-                                if(r != null && r.length() > 0){
-                                    webDone = true;
-                                    String rj = render(r);
-                                    DypLog.i("RESULT_BEGIN\n" + rj + "\nRESULT_END");
-                                    o(rj);
-                                    s("完成(外链视频)");
-                                } else {
-                                    s("X 解析失败：推文无媒体，外链也没挖到视频");
-                                }
-                            }});
-                        }}).start();
-                    } else {
                         s("X 解析失败：" + v.err);
                         showHintToast(v.err.length() > 0 ? v.err : "X 解析失败");
                     }
@@ -16417,59 +18527,31 @@ curId = sg.id;
             }}).start();
             return;
         }
-        // TikTok：优先走服务器（机场出口，App 不用挂代理），失败回退本地 TtParser
+        // TikTok：本地 API 解析（TtParser 直连，走用户自己的网络）
         if(TtParser.isTtUrl(url)){
             s("解析 TikTok...");
             web.setVisibility(View.GONE);
             new Thread(new Runnable(){ public void run(){
-                // ---- 第一层：服务器（串行，避免双份请求把代理链路堵死）----
-                String srvR = null;
-                try{ srvR = parseTikTokByServer(url); }catch(Throwable t){
-                    DypLog.i("TT_SRV_THROW " + t);
-                }
-                if(srvR != null){
-                    DypLog.i("RESULT_BEGIN\n" + srvR + "\nRESULT_END");
-                    final String r = srvR;
-                    h.post(new Runnable(){ public void run(){
-                        o(r);
-                        s("完成(TikTok)");
-                    }});
-                    webDone = true;
-                    return;
-                }
-                DypLog.i("TT_SRV_MISS 回退本地");
-                // 明确告知走了本地路径：服务器不可达时也能用，只是 TikTok
-                // 的 CDN 需要代理才能直连（这是平台限制，不是服务器限制）。
-                if(effSrv().length() == 0){
-                    h.post(new Runnable(){ public void run(){ s("无服务器，走本地解析..."); }});
-                }
-                // ---- 第二层：本地直连（需代理） ----
+                // 本地直连（需用户网络能连上 TikTok）
                 TtParser.Session sess = new TtParser.Session();
                 final TtParser.TtVideo v = TtParser.resolve(MainActivity.this, url, sess);
                 DypLog.i("TT_RESULT tpl=" + v.template + " err=" + v.err
-                        + " ok=" + v.ok() + " id=" + v.id + " imgs=" + v.images.size());
+                        + " ok=" + v.ok() + " id=" + v.id + " imgs=" + v.images.size()
+                        + " live=" + v.isLive + " music=" + (v.musicUrl.length() > 0));
                 if(v.ok()) curSession = sess;
-                // 图集但没动轨 → 向服务器补一次（实况动轨只有服务器那侧拿得到）
+                // 图集但没动轨 → 直连 tikwm 补实况动轨
                 if(v.ok() && !v.images.isEmpty() && !v.isLive){
                     try{
-                        if(effSrv().length() > 0){
-                            DypLog.i("TT_LIVE_PATCH try imgs=" + v.images.size());
-                            java.util.List<String> live = ttFetchLiveFromServer(v.pageUrl);
-                            if(!live.isEmpty()){
-                                v.liveUrls.clear();
-                                boolean any = false;
-                                for(int i = 0; i < v.images.size(); i++){
-                                    String d = (i < live.size() && live.get(i) != null) ? live.get(i) : "";
-                                    v.liveUrls.add(d);
-                                    if(d.length() > 0) any = true;
-                                }
-                                v.isLive = any;
-                                DypLog.i("TT_LIVE_PATCH ok n=" + live.size() + " any=" + any);
-                            }else{
-                                DypLog.i("TT_LIVE_PATCH empty 按静态图集处理");
+                        java.util.List<String> live = ttFetchLiveFromServer(v.pageUrl);
+                        if(!live.isEmpty()){
+                            v.liveUrls.clear();
+                            boolean any = false;
+                            for(int i = 0; i < v.images.size(); i++){
+                                String d = (i < live.size() && live.get(i) != null) ? live.get(i) : "";
+                                v.liveUrls.add(d);
+                                if(d.length() > 0) any = true;
                             }
-                        }else{
-                            DypLog.i("TT_LIVE_PATCH no-srv 跳过");
+                            v.isLive = any;
                         }
                     }catch(Throwable t){ DypLog.i("TT_LIVE_PATCH_ERR " + t); }
                 }
@@ -16655,11 +18737,14 @@ curId = sg.id;
     java.util.List<String[]> curGears = new java.util.ArrayList<String[]>();
     /** 当前正在播的是第几档（默认 0 = 最高画质） */
     int curGearIdx = 0;
+    /** 当前档位是不是「按 vid 合成」的兜底档（非平台真实下发的 bit_rate） */
+    boolean synthGearMode = false;
 
     /** 把 buildGearsJson 产出的 JSON 数组解析成 curGears */
     void parseGears(String json){
         curGears.clear();
         curGearIdx = 0;
+        synthGearMode = false;
         if(json == null || json.length() < 5) return;
         try{
             Object o = new JP(json).parse();
@@ -16681,6 +18766,7 @@ curId = sg.id;
                     gs(get(em, "u"))
                 });
             }
+            dedupeGears();
             DypLog.i("GEARS_PARSED n=" + curGears.size()
                 + (curGears.size() > 0 ? " best=" + gearLabel(0) : ""));
         }catch(Throwable t){
@@ -16695,7 +18781,60 @@ curId = sg.id;
         return u == null ? "" : u;
     }
 
-    /** 第 i 档的人话标签，如「4K 120fps HDR」「1080P」「720P」 */
+    /** 从现成的 play 直链里抠出 video_id（vid/uri）。
+     *  play_addr.url_list 的地址形如 .../aweme/v1/play/?video_id=v0200fg...&ratio=1080p
+     *  或 .../video/tos/cn/tos-cn-ve-15/xxx/?a=... 取不到时返回空。 */
+    static String uriFromPlayUrl(String u){
+        if(u == null || u.length() == 0) return "";
+        try{
+            int i = u.indexOf("video_id=");
+            if(i >= 0){
+                int s0 = i + 9;
+                int e0 = u.indexOf('&', s0);
+                String v = (e0 > 0) ? u.substring(s0, e0) : u.substring(s0);
+                if(v.length() > 0) return v;
+            }
+        }catch(Throwable t){}
+        return "";
+    }
+
+    /** 按 vid 合成全部清晰度档（本地直连路径没有 bit_rate 数组时的兜底）。
+     *  抖音 /aweme/v1/play/ 支持 ratio=4k / 1080p / 720p / 540p，
+     *  同一 vid 换 ratio 就是不同画质，直接拼出来即可用。 */
+    void synthGears(String vid){
+        if(vid == null || vid.length() == 0) return;
+        curGears.clear();
+        curGearIdx = 0;
+        synthGearMode = true;
+        // 档位名, 短边像素（用于标签推算）, 宽, 高
+        String[][] defs = {
+            {"4k",    "2160", "3840", "2160"},
+            {"1080p", "1080", "1920", "1080"},
+            {"720p",  "720",  "1280", "720"},
+            {"540p",  "540",  "960",  "540"}
+        };
+        for(int i = 0; i < defs.length; i++){
+            String u = playUrl(vid, defs[i][0]);
+            if(u.length() == 0) continue;
+            curGears.add(new String[]{
+                defs[i][0],          // [0] 档位名（gearNameLabel 会翻成 4K/1080P/...）
+                String.valueOf(30 - i * 5),   // [1] 清晰度等级（仅排序参考）
+                "0",                 // [2] 码率未知
+                "0",                 // [3] HDR 未知
+                "0",                 // [4] HEVC 未知
+                defs[i][2],          // [5] 宽
+                defs[i][3],          // [6] 高
+                "0",                 // [7] 帧率未知
+                u                    // [8] 地址
+            });
+        }
+        DypLog.i("GEARS_SYNTH n=" + curGears.size() + " vid=" + vid
+                + (curGears.size() > 0 ? " best=" + gearLabel(0) : ""));
+    }
+
+    /** 第 i 档的人话标签，如「4K 120fps HDR」「1080P」「720P」
+     *  分辨率未知时（本地直连路径只给 gear_name）回落到档位名本身，
+     *  不再一律显示「低清」——那会让用户以为拿到的都是最烂的档。 */
     String gearLabel(int i){
         if(i < 0 || i >= curGears.size()) return "";
         String[] g = curGears.get(i);
@@ -16704,20 +18843,56 @@ curId = sg.id;
         int h = (int)parseLong(g[6], 0);
         int fps = (int)parseLong(g[7], 0);
         int shortSide = Math.min(w, h);
-        if(shortSide >= 2000) b.append("8K");
-        else if(shortSide >= 1400) b.append("4K");
-        else if(shortSide >= 900) b.append("1080P");
-        else if(shortSide >= 600) b.append("720P");
-        else if(shortSide >= 400) b.append("540P");
-        else b.append("低清");
+        if(shortSide > 0){
+            if(shortSide >= 2000) b.append("8K");
+            else if(shortSide >= 1400) b.append("4K");
+            else if(shortSide >= 900) b.append("1080P");
+            else if(shortSide >= 600) b.append("720P");
+            else if(shortSide >= 400) b.append("540P");
+            else b.append(shortSide).append("P");
+        } else {
+            // 没有分辨率：用 gear_name 翻成人话（normal_1080_0 / adapt_lowest_720_1 ...）
+            b.append(gearNameLabel(g[0]));
+        }
         if(w > 0 && h > 0) b.append(" ").append(w).append("×").append(h);
-        if(fps >= 100) b.append(" ").append(fps).append("fps");
-        else if(fps >= 50) b.append(" ").append(fps).append("fps");
+        if(fps >= 50) b.append(" ").append(fps).append("fps");
         if("1".equals(g[3])) b.append(" HDR");
         if("1".equals(g[4])) b.append(" H.265");
         long br = parseLong(g[2], 0);
         if(br > 0) b.append(" ").append(String.format(java.util.Locale.US, "%.1f", br / 1000000.0)).append("Mbps");
         return b.toString();
+    }
+
+    /** gear_name → 人话。抖音档位名形如 normal_1080_0 / adapt_lowest_720_1 / normal_4k
+     *  还有 adapt_lowest_4_1 / adapt_lowest_1440_1 这种「纯数字短边」写法。 */
+    public static String gearNameLabel(String name){
+        if(name == null || name.length() == 0) return "默认画质";
+        String n = name.toLowerCase(java.util.Locale.US);
+        if(n.indexOf("8k") >= 0) return "8K";
+        if(n.indexOf("4k") >= 0) return "4K";
+        if(n.indexOf("2k") >= 0) return "2K";
+        if(n.indexOf("1440") >= 0) return "1440P";
+        if(n.indexOf("1080") >= 0) return "1080P";
+        if(n.indexOf("720") >= 0) return "720P";
+        if(n.indexOf("540") >= 0) return "540P";
+        if(n.indexOf("480") >= 0) return "480P";
+        if(n.indexOf("360") >= 0) return "360P";
+        // 纯数字短边：adapt_lowest_4_1 → 短边 4？其实是档位序号，按 540P 以下处理；
+        // adapt_lowest_1440_1 已在上面命中。这里只兜 2160/1080 之外的数字写法。
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?:^|_)(\\d{3,4})(?:_|$)").matcher(n);
+        while(m.find()){
+            int v = 0;
+            try{ v = Integer.parseInt(m.group(1)); }catch(Throwable t){ continue; }
+            if(v >= 2000) return "8K";
+            if(v >= 1400) return "4K";
+            if(v >= 1000) return "1080P";
+            if(v >= 700)  return "720P";
+            if(v >= 500)  return "540P";
+            if(v >= 400)  return "480P";
+            if(v >= 300)  return "360P";
+        }
+        return name;
     }
 
     /** 找第一个「短边 < 1400」的档（即 4K 以下），用于起播失败降级；找不到返回 -1 */
@@ -16951,7 +19126,9 @@ curId = sg.id;
                  + " 评" + num(get(st, "comment_count"))
                  + " 藏" + num(get(st, "collect_count")));
             }
-            // BGM：detail 的 music.play_url 是完整 MP3（背景音乐原曲），不是视频音轨
+            // 音乐：music 是「作品用那首歌」，按 is_original 分两类——
+            //   is_original=true  → 原声（作者自己录的，标题形如「@xx创作的原声」）
+            //   is_original=false → 背景音乐（别人的歌，配乐）
             Map mu = (Map)get(ad, "music");
             if(mu != null){
                 String mT = gs(get(mu, "title"));
@@ -16960,8 +19137,17 @@ curId = sg.id;
                 if(pu != null) mU = firstUrl(get(pu, "url_list"));
                 if(mU.length() == 0) mU = gs(get(mu, "play_url_uri"));
                 if(mU.length() > 0){
-                    putQ(b, "i_bgm", mU);
-                    putQ(b, "i_bgmTitle", mT);
+                    boolean isOrig = "true".equals(gs(get(mu, "is_original")))
+                            || "1".equals(gs(get(mu, "is_original")))
+                            || "true".equals(gs(get(mu, "is_original_sound")))
+                            || "1".equals(gs(get(mu, "is_original_sound")));
+                    if(isOrig){
+                        putQ(b, "i_orig", mU);
+                        putQ(b, "i_origTitle", mT);
+                    } else {
+                        putQ(b, "i_bgm", mU);
+                        putQ(b, "i_bgmTitle", mT);
+                    }
                     putQ(b, "i_bgmAuthor", gs(get(mu, "author")));
                 }
             }
@@ -17013,7 +19199,7 @@ curId = sg.id;
                     DypLog.i("DY_AUTO_READY 本次解析可直接用本地签名");
                     s("凭据就绪，实况图可本地解析");
                 } else {
-                    DypLog.i("DY_AUTO_MISS 本次仍走服务器/静态图");
+                    DypLog.i("DY_AUTO_MISS 本次仍走静态图");
                 }
             }});
         }
@@ -17032,51 +19218,9 @@ curId = sg.id;
                 if(tw0.length() > 0) ck0 = ck0 + "; " + tw0;
                 r = DyDetail.fetch(awemeId, ck0, 2);
                 DypLog.i("DYDETAIL local-first " + r);
-                if(!r.ok) r = null;   // 本地失败再走服务器兜底
+                if(!r.ok) r = null;
             }
-            // ---- 路径 1：自建服务器中转 ----
-            String srv = localOnly ? "" : getSharedPreferences(SP, MODE_PRIVATE).getString(KEY_DYP_SRV, DYP_SRV_DEFAULT);
-            if(r == null && srv != null && srv.length() > 0){
-                // 服务器 detail 偶发 403（UIFID 池瞬时失效），重试 2 次再放弃
-                String js = null;
-                for(int attempt = 0; attempt < 3; attempt++){
-                    js = httpGetText(srv + "/api/detail?id=" + awemeId, 9000, 15000);
-                    if(js != null && js.indexOf("\"aweme_detail\"") >= 0
-                       && js.indexOf("\"aweme_detail\":null") < 0) break;
-                    if(js != null && js.indexOf("story_25_filter") >= 0) break;
-                    if(attempt < 2){
-                        DypLog.i("DYDETAIL srv retry " + (attempt + 1));
-                        try{ Thread.sleep(700 + attempt * 500); }catch(Throwable t){}
-                    }
-                }
-                // 服务器判定 story_25_filter（限时日常）：200 + filter 标记，弹专属提示且不回退
-                if(js != null && js.indexOf("story_25_filter") >= 0 && js.indexOf("\"aweme_detail\"") < 0){
-                    h.post(new Runnable(){ public void run(){
-                        webDone = true;
-                        storyBlocked = true;
-                        if(web != null) web.setVisibility(View.GONE);
-                        final StringBuilder sb = new StringBuilder();
-                        sb.append("【限时日常】\n");
-                        sb.append("这条作品是抖音「限时日常」（24 小时可见），");
-                        sb.append("内容只在抖音 App 内展示，网页端无法解析。\n\n");
-                        sb.append("请在抖音 App 里观看，或换一条普通视频/图文的分享链接。");
-                        o(sb.toString());
-                        s("限时日常：仅抖音 App 内可见");
-                        appLog("解析", "✗ 限时日常(story) id=" + awemeId);
-                    }});
-                    return;
-                }
-                // aweme_detail 为 null（被过滤内容）不算成功，回退本地 SSR
-                if(js != null && js.indexOf("\"aweme_detail\"") >= 0 && js.indexOf("\"aweme_detail\":null") < 0){
-                    r = new DyDetail.Result();
-                    r.ok = true;
-                    r.body = js;
-                    DypLog.i("DYDETAIL srv ok len=" + js.length());
-                } else {
-                    DypLog.i("DYDETAIL srv fail, fallback local");
-                }
-            }
-            // ---- 路径 2：本地签名（用户自填 UIFID_TEMP） ----
+            // ---- 本地签名（纯本地，不走服务器）（用户自填 UIFID_TEMP） ----
             if(r == null){
                 // 只传干净三件套：UIFID_TEMP + ttwid。
                 // WebView cookie 里的 __ac_* / bd_ticket_* / fpk* 会触发
@@ -17211,20 +19355,27 @@ curId = sg.id;
         }
     }
 
-    /** 本地文件缩略图（视频抽帧 / 图片降采样） */
+    /** 本地文件缩略图（视频抽帧 / 图片降采样 / 音频抽内嵌封面） */
     void loadThumb(final android.widget.ImageView iv, final java.io.File f,
-                   final int sizePx, final String kind){
+                    final int sizePx, final String kind){
         if(iv == null || f == null || !f.exists()) return;
         final String key = "f:" + f.getAbsolutePath() + ":" + sizePx;
         android.graphics.Bitmap c = thumbCache.get(key);
         if(c != null){ iv.setImageBitmap(c); return; }
+        final String nm = f.getName().toLowerCase();
+        final boolean isAudio = nm.endsWith(".mp3") || nm.endsWith(".m4a")
+                || nm.endsWith(".flac") || nm.endsWith(".aac")
+                || nm.endsWith(".wav") || nm.endsWith(".ogg");
         new Thread(new Runnable(){ public void run(){
             android.graphics.Bitmap b = null;
             try{
-                String nm = f.getName().toLowerCase();
                 if(nm.endsWith(".mp4") || nm.endsWith(".mkv") || nm.endsWith(".mov")
                         || nm.endsWith(".webm")){
                     b = videoFirstFrame(f.getAbsolutePath(), sizePx);
+                }else if(isAudio){
+                    // 音频：优先抽内嵌封面（专辑图），抽不到给音符占位
+                    b = audioCover(f.getAbsolutePath(), sizePx);
+                    if(b == null) b = noteBitmap(sizePx);
                 }else{
                     b = decodeScaled(f.getAbsolutePath(), sizePx);
                 }
@@ -17234,6 +19385,58 @@ curId = sg.id;
             final android.graphics.Bitmap fb = b;
             h.post(new Runnable(){ public void run(){ iv.setImageBitmap(fb); }});
         }}).start();
+    }
+
+    /** 音频内嵌封面（专辑图）；没有则返回 null */
+    android.graphics.Bitmap audioCover(String path, int sizePx){
+        android.media.MediaMetadataRetriever r = null;
+        try{
+            r = new android.media.MediaMetadataRetriever();
+            r.setDataSource(path);
+            byte[] art = r.getEmbeddedPicture();
+            if(art == null || art.length < 256) return null;
+            android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeByteArray(art, 0, art.length, o);
+            int sample = 1;
+            int longSide = Math.max(o.outWidth, o.outHeight);
+            while(longSide / sample > sizePx * 2) sample *= 2;
+            o.inJustDecodeBounds = false;
+            o.inSampleSize = sample;
+            android.graphics.Bitmap b = android.graphics.BitmapFactory.decodeByteArray(art, 0, art.length, o);
+            if(b != null && (b.getWidth() > sizePx || b.getHeight() > sizePx)){
+                int w = b.getWidth(), h = b.getHeight();
+                float s = Math.min((float)sizePx / w, (float)sizePx / h);
+                int nw = Math.max(1, (int)(w * s)), nh = Math.max(1, (int)(h * s));
+                android.graphics.Bitmap sb = android.graphics.Bitmap.createScaledBitmap(b, nw, nh, true);
+                if(sb != b){ b.recycle(); b = sb; }
+            }
+            return b;
+        }catch(Throwable t){
+            DypLog.i("AUDIO_COVER_ERR " + t);
+            return null;
+        }finally{
+            try{ if(r != null) r.release(); }catch(Throwable t){}
+        }
+    }
+
+    /** 音符占位缩略图（无内嵌封面的音频用） */
+    android.graphics.Bitmap noteBitmap(int sizePx){
+        try{
+            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(
+                    Math.max(1, dp(sizePx)), Math.max(1, dp(sizePx)),
+                    android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas cv = new android.graphics.Canvas(b);
+            cv.drawColor(curDark ? 0xFF262B34 : 0xFFEDEFF3);
+            android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            p.setColor(curDark ? UiPrefs.accentColor(this) : UiPrefs.accentColor(this));
+            p.setTextSize(dp(sizePx) * 0.55f);
+            p.setTextAlign(android.graphics.Paint.Align.CENTER);
+            android.graphics.Paint.FontMetrics fm = p.getFontMetrics();
+            float y = b.getHeight() / 2f - (fm.ascent + fm.descent) / 2f;
+            cv.drawText("♫", b.getWidth() / 2f, y, p);
+            return b;
+        }catch(Throwable t){ return null; }
     }
 
     /** 网络缩略图：内存 -> 磁盘 cache/thumbs -> 下载 */
@@ -17549,12 +19752,13 @@ curId = sg.id;
     }
     static final String MUA="Mozilla/5.0 (Linux; Android 12; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
     volatile String startedUrl="";
-    void doPlay(){
-        if(curPlay==null||curPlay.length()==0){ s("\u65e0\u53ef\u64ad\u653e\u5730\u5740"); return; }
-        videoBox.setVisibility(View.VISIBLE);
-        // 图集渲染时 TextureView 被 GONE，这里必须恢复 VISIBLE，否则 surface 永远建不起来
-        video.setVisibility(View.VISIBLE);
-        img.setVisibility(View.GONE);
+void doPlay(){
+         if(curPlay==null||curPlay.length()==0){ s("\u65e0\u53ef\u64ad\u653e\u5730\u5740"); return; }
+         videoBox.setVisibility(View.VISIBLE);
+         // 图集渲染时 TextureView 被 GONE，这里必须恢复 VISIBLE，否则 surface 永远建不起来
+         video.setVisibility(View.VISIBLE);
+         if(miniTouch != null) miniTouch.setVisibility(View.VISIBLE);
+         img.setVisibility(View.GONE);
         if(curPlay.equals(startedUrl)){ s("\u64ad\u653e\u4e2d..."); return; }
         startedUrl = curPlay;
         try{
@@ -17597,14 +19801,20 @@ curId = sg.id;
 
     void doPlayInner(){
         if(curPlay==null||curPlay.length()==0) return;
+        if(ytPreview != null) closeYtPreview();
+        if(ytTracks!=null && YtParser.isDirectMedia(curPlay)){
+            DypLog.i("YT_PLAY id=" + ytTracks.id + " checked=" + ytTracks.containsVideo(curPlay));
+            if(!ytTracks.containsVideo(curPlay)){ startedUrl=""; s("请重新解析视频"); return; }
+        }
+        if((YtParser.isRelay(curPlay) || (YtParser.isYtUrl(curUrl) && curPlay.startsWith("http")))
+                && !YtParser.canUseMedia(curPlay, youtubeAudio(curPlay))){
+            s("当前地址不可直连，请重新解析视频"); return;
+        }
         try{
             // 代理/Referer 可能随设置变化，URL 也换站，重建播放器
 boolean ttUrl = isTikTokUrl(curPlay);
             boolean ksUrl = KsParser.isKsUrl(curPlay);
             boolean xUrl = isXDomain(curPlay) || isXDomain(curUrl);
-            boolean ytPlayUrl = YtParser.isYtUrl(curPlay) || YtParser.isYtUrl(curUrl)
-                    || (curPlay != null && curPlay.contains("googlevideo.com"))
-                    || (curAudio != null && curAudio.contains("googlevideo.com"));
             boolean biliUrl = BiliParser.isBiliUrl(curPlay) || BiliParser.isBiliUrl(curUrl)
                     || (curPlay != null && curPlay.contains("bilivideo.com"));
             // 当前播放器用的 DataSource.Factory（双轨合并时复用）
@@ -17668,7 +19878,8 @@ boolean ttUrl = isTikTokUrl(curPlay);
                         }
                     };
                 }
-                // B 站 CDN：必须桌面 UA（手机 UA 一律 403）+ Referer + buvid3
+                // 媒体由上面的 HTTP 数据源读取，CDN 和中转请求不附带网页登录信息。
+            // B 站 CDN：必须桌面 UA（手机 UA 一律 403）+ Referer + buvid3
                 if(biliUrl && pxPlay == null){
                     final java.net.Proxy pxB = null;
                     final String refB = "https://www.bilibili.com/";
@@ -17704,11 +19915,11 @@ boolean ttUrl = isTikTokUrl(curPlay);
                             miniPlay.setText("\u23f8");
                             DypLog.i("MINI_READY dur=" + d);
                          } else if(state == androidx.media3.common.Player.STATE_BUFFERING){
-                              // 缓冲中：X/YouTube 走服务器中转，回源大视频可能要 1-2 分钟
+                              // 按平台显示当前播放方式
                               String tip = "缓冲中";
                               if(isXDomain(curUrl)) tip = "缓冲中（服务器回源，稍等）";
                               else if(YtParser.isYtUrl(curUrl)){
-                                  tip = "缓冲中（服务器解析回源，稍等）";
+                                  tip = "缓冲中（手机直连）";
                               }
                               if(status != null) status.setText(tip);
                          } else if(state == androidx.media3.common.Player.STATE_ENDED){
@@ -17722,34 +19933,18 @@ boolean ttUrl = isTikTokUrl(curPlay);
                     }
                     @Override public void onPlayerError(androidx.media3.common.PlaybackException e){
                         DypLog.i("MINI_ERR " + e.getErrorCodeName());
-                        // YouTube direct 直连失败（403 绑 IP）：自动回退服务器流式中转
-                        if(YtParser.isYtUrl(curUrl) && !ytSrvFallbackDone
-                                && (curPlay == null || curPlay.contains("googlevideo.com") || curPlay.contains("videoplayback"))){
-                            ytSrvFallbackDone = true;
-                            final String fbUrl = curUrl;
-                            final String fbId = curId.length() > 0 ? curId
-                                    : (curUrl != null ? curUrl : "");
-                            h.post(new Runnable(){ public void run(){
-                                s("直连被 CDN 拒绝，正在回退服务器中转…");
-                            }});
-                            new Thread(new Runnable(){ public void run(){
-                                // 重新请求服务器（不带 direct=1）拿 STREAM:// 中转地址
-                                final YtParser.YtVideo v = YtParser.resolveServer(MainActivity.this, fbUrl, false);
-                                h.post(new Runnable(){ public void run(){
-                                    if(v.ok() && v.videoUrl.length() > 0){
-                                        DypLog.i("YT_SRV_FALLBACK url=" + v.videoUrl.substring(0, Math.min(60, v.videoUrl.length())));
-                                        curPlay = v.videoUrl;
-                                        curAudio = "";
-                                        miniProxyKey = null;
-                                        try{ if(miniPlayer != null){ miniPlayer.release(); miniPlayer = null; } }catch(Throwable t){}
-                                        doPlay();
-                                    } else {
-                                        s("YouTube 播放失败：" + (v.err.length() > 0 ? v.err : "服务器中转不可用"));
-                                    }
-                                }});
-                            }}).start();
-                            return;
+                        if(ytTracks != null && YtParser.isDirectMedia(curPlay)){
+                            startedUrl = "";
+                            Throwable cause = e;
+                            for(int i=0;cause!=null && i<8;i++,cause=cause.getCause()){
+                                if(cause instanceof androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException){
+                                    int statusCode = ((androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)cause).responseCode;
+                                    DypLog.i("YT_PLAY_HTTP id=" + ytTracks.id + " code=" + statusCode);
+                                    break;
+                                }
+                            }
                         }
+                        // 视频直链失败时先尝试较低画质。
 // ===== 抖音多清晰度降级 =====
                         // 4K / 8K / HDR / 120fps 档在部分机型上解码器不支持，
                         // 表现就是「有声音没画面」：音频能解、视频解不出来。
@@ -17774,6 +19969,18 @@ boolean ttUrl = isTikTokUrl(curPlay);
                                 doPlay();
                                 return;
                             }
+                        }
+                        if(ytTracks != null && YtParser.isYtUrl(curUrl) && YtParser.isDirectMedia(curPlay)){
+                            final YtParser.YtVideo current = ytTracks;
+                            final int failedRequest = ytRequestGeneration;
+                            final String failedUrl = curPlay;
+                            h.post(new Runnable(){ public void run(){
+                                if(isFinishing() || isDestroyed() || failedRequest != ytRequestGeneration
+                                        || current != ytTracks || !failedUrl.equals(curPlay)) return;
+                                s("当前直链播放失败，可尝试 YouTube 官方播放器");
+                                if(!batchRunning && !batchSilent && System.currentTimeMillis()>=floatDlUntil) showYtOptions(current);
+                            }});
+                            return;
                         }
                         // 档位掉完了还不行：退回 1080p 兜底地址
                         if(!playFallbackDone && curFallbackPlay != null && curFallbackPlay.length() > 0){
@@ -17845,66 +20052,72 @@ boolean ttUrl = isTikTokUrl(curPlay);
                             final String msg = m403;
                             h.post(new Runnable(){ public void run(){ s(msg); }});
                         }
-                        // X 直连播放失败：直连连不上 video.twimg.com → 自动回退服务器中转
+                        // X 直连播放失败：重新本地解析一次拿新直链
                         if((isXDomain(curUrl) || (curPlay != null && curPlay.contains("twimg.com")))
                                 && !xSrvFallbackDone){
                             xSrvFallbackDone = true;
                             final String fbUrl = curUrl;
                             h.post(new Runnable(){ public void run(){
-                                s("X 直连播放失败，正在回退服务器中转…");
+                                s("X 播放失败，正在重新解析…");
                             }});
                             new Thread(new Runnable(){ public void run(){
-                                final XParser.XVideo v = XParser.resolveServerOnly(MainActivity.this, fbUrl);
+                                final XParser.XVideo v = XParser.resolve(MainActivity.this, fbUrl);
                                 h.post(new Runnable(){ public void run(){
                                     if(v.ok() && v.hasVideo()){
-                                        DypLog.i("X_SRV_FALLBACK render");
+                                        DypLog.i("X_REPARSE render");
                                         curPlay = v.firstVideo();
-                                        // 服务器中转地址：不走用户代理（走代理可能同样不通）
                                         miniProxyKey = null;
                                         try{ if(miniPlayer != null){ miniPlayer.release(); miniPlayer = null; } }catch(Throwable t){}
                                         doPlay();
                                     } else {
-                                        s("X 播放失败：你的代理节点连不上 X 视频 CDN。\n"
-                                          + "解决：设置 → 代理 换个境外节点；\n"
-                                          + "或关闭代理走服务器中转。");
+                                        s("X 播放失败：当前网络连不上 X 视频 CDN。\n"
+                                          + "解决：换个能连上 X 的网络/节点后重试。");
                                     }
                                 }});
                             }}).start();
                         }
                     }
                 });
+if(videoSurface == null || !videoSurface.isValid()){
+                 // 纯音频模式：不绑视频 Surface
+                 if(miniAudioOnly){
+                     DypLog.i("MINI_AUDIO_NO_SURFACE");
+                 } else {
+                     // 二次解析后 TextureView 被 GONE→VISIBLE，surface 可能失效，从当前 SurfaceTexture 重建
+                     try{
+                         android.graphics.SurfaceTexture st = video.getSurfaceTexture();
+                         DypLog.i("MINI_SURFACE_CHK st=" + (st != null) + " tvW=" + video.getWidth() + " tvH=" + video.getHeight()
+                                 + " vis=" + (video.getVisibility() == View.VISIBLE));
+                         if(st != null){
+                             if(videoSurface != null){ try{ videoSurface.release(); }catch(Throwable t){} }
+                             videoSurface = new android.view.Surface(st);
+                             DypLog.i("MINI_SURFACE_REBUILT valid=" + videoSurface.isValid());
+                         } else {
+                             // SurfaceTexture 还没创建（layout 未完成）：等 listener 补绑
+                             DypLog.i("MINI_SURFACE_WAIT_LISTENER");
+                         }
+                     }catch(Throwable t){ DypLog.i("MINI_SURFACE_ERR " + t); }
+                 }
+             }
+             if(miniAudioOnly){
+                 DypLog.i("MINI_AUDIO_SKIP_SURFACE");
+             } else if(videoSurface != null){
+                 miniPlayer.setVideoSurface(videoSurface);
+                 DypLog.i("MINI_SET_SURFACE valid=" + videoSurface.isValid());
+             } else {
+                 DypLog.i("MINI_NO_SURFACE");
+             }
             }
-            if(videoSurface == null || !videoSurface.isValid()){
-                // 二次解析后 TextureView 被 GONE→VISIBLE，surface 可能失效，从当前 SurfaceTexture 重建
-                try{
-                    android.graphics.SurfaceTexture st = video.getSurfaceTexture();
-                    DypLog.i("MINI_SURFACE_CHK st=" + (st != null) + " tvW=" + video.getWidth() + " tvH=" + video.getHeight()
-                            + " vis=" + (video.getVisibility() == View.VISIBLE));
-                    if(st != null){
-                        if(videoSurface != null){ try{ videoSurface.release(); }catch(Throwable t){} }
-                        videoSurface = new android.view.Surface(st);
-                        DypLog.i("MINI_SURFACE_REBUILT valid=" + videoSurface.isValid());
-                    } else {
-                        // SurfaceTexture 还没创建（layout 未完成）：等 listener 补绑
-                        DypLog.i("MINI_SURFACE_WAIT_LISTENER");
-                    }
-                }catch(Throwable t){ DypLog.i("MINI_SURFACE_ERR " + t); }
-            }
-            if(videoSurface != null){
-                miniPlayer.setVideoSurface(videoSurface);
-                DypLog.i("MINI_SET_SURFACE valid=" + videoSurface.isValid());
-            } else {
-                DypLog.i("MINI_NO_SURFACE");
-            }
-            if(curAudio != null && curAudio.length() > 0 && curAudio.startsWith("http")){
+            if(curAudio != null && curAudio.length() > 0 && curAudio.startsWith("http")
+                    && (ytTracks == null || !ytTracks.audioFor(curPlay).isEmpty())){
                 // YouTube direct：视频轨 + 音频轨双 URL，用 MergingMediaSource 合并播放
-                DypLog.i("MINI_MERGE audio=" + curAudio.substring(0, Math.min(60, curAudio.length())));
+                DypLog.i("MINI_MERGE separateAudio=true");
                 String base = curPlay;
                 androidx.media3.datasource.DataSource.Factory baseF = dsf[0];
                 if(baseF == null){
-                    // 播放器复用时没有重建 DataSource.Factory，用默认 HTTP（不带代理）
-                    // 这种情况只发生在同一代理配置下连播两条双轨视频，兜底即可
+                    // 连续播放分离音视频轨时沿用本次媒体来源。
                     baseF = new androidx.media3.datasource.DefaultHttpDataSource.Factory()
+                        .setDefaultRequestProperties(java.util.Collections.singletonMap("Referer",playRefKey(curPlay,curUrl)))
                         .setUserAgent(MUA)
                         .setAllowCrossProtocolRedirects(true);
                 }
@@ -18049,6 +20262,7 @@ boolean ttUrl = isTikTokUrl(curPlay);
 
     // 小窗播放器生命周期：切到后台自动暂停
     @Override protected void onPause(){
+        if(ytPreview != null) ytPreview.pause();
         super.onPause();
         try{
             if(miniPlayer != null && miniPlayer.isPlaying()){
@@ -18062,6 +20276,7 @@ boolean ttUrl = isTikTokUrl(curPlay);
 
     @Override protected void onResume(){
         super.onResume();
+        if(ytPreview != null && pageParse != null && pageParse.getVisibility()==View.VISIBLE) ytPreview.resume();
         try{ if(web != null) web.onResume(); }catch(Throwable t){}
         // 内置能力：回到前台时读一次剪贴板，识别到分享口令就自动填链接
         // （只在输入框为空时填，不覆盖用户正在输入的内容）
@@ -18134,7 +20349,13 @@ boolean ttUrl = isTikTokUrl(curPlay);
     boolean pendingInstallApk = false;
 
     @Override protected void onDestroy(){
+        closeYtPreview();
         super.onDestroy();
+        if(liveInst == this) liveInst = null;
+        // 正常退出（返回键/收尾）时清掉存活标记，避免下次启动被误判为「异常退出」
+        if(isFinishing()){
+            try{ CrashGuard.markExitedNormally(); }catch(Throwable t){}
+        }
         // 退出前把批量解析列表落盘
         try{ saveBatchList(); }catch(Throwable t){}
         try{ if(miniPlayer != null){ miniPlayer.release(); miniPlayer = null; } }catch(Throwable t){}
@@ -18186,7 +20407,38 @@ boolean ttUrl = isTikTokUrl(curPlay);
     float evDownX = 0, evDownY = 0;
     long evDownTime = 0;
 
+
+    boolean isClickableAt(View v, float x, float y){
+        if(v == null || v.getVisibility() != View.VISIBLE) return false;
+        int[] loc = new int[2];
+        v.getLocationOnScreen(loc);
+        if(x < loc[0] || x > loc[0] + v.getWidth()
+                || y < loc[1] || y > loc[1] + v.getHeight()) return false;
+        if(v instanceof android.view.ViewGroup){
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for(int i = g.getChildCount() - 1; i >= 0; i--){
+                if(isClickableAt(g.getChildAt(i), x, y)) return true;
+            }
+        }
+        return v.isClickable() || v.isLongClickable()
+            || v instanceof android.widget.Button
+            || v instanceof android.widget.EditText;
+    }
+
     @Override public boolean dispatchTouchEvent(android.view.MotionEvent ev){
+        if(ev != null && ev.getActionMasked() == android.view.MotionEvent.ACTION_DOWN
+                && isClickableAt(getWindow().getDecorView(), ev.getRawX(), ev.getRawY())){
+            try{
+                android.os.Vibrator vib = (android.os.Vibrator)
+                    getSystemService(android.content.Context.VIBRATOR_SERVICE);
+                if(vib != null && vib.hasVibrator()){
+                    if(android.os.Build.VERSION.SDK_INT >= 26){
+                        vib.vibrate(android.os.VibrationEffect.createOneShot(40,
+                            android.os.VibrationEffect.DEFAULT_AMPLITUDE));
+                    } else vib.vibrate(40);
+                }
+            }catch(Throwable t){}
+        }
         try{
             if(videoBox != null && videoBox.getVisibility() == View.VISIBLE && miniPlayer != null){
                 int[] loc = new int[2];
@@ -18344,9 +20596,11 @@ boolean ttUrl = isTikTokUrl(curPlay);
         applyLiveBadge(i);
         s("第"+(imgIdx+1)+"/"+imgUrls.size()+"张" + (imgZoomed ? "  已放大，可左右切图" : "  点击放大"));
     }
-    void openPlayer(){
-        if(curPlay==null || curPlay.length()==0){ s("\u65e0\u53ef\u64ad\u653e\u5730\u5740"); return; }
-        try{
+void openPlayer(){
+         if(curPlay==null || curPlay.length()==0){ s("\u65e0\u53ef\u64ad\u653e\u5730\u5740"); return; }
+         // 纯音频模式：不出全屏播放器（PlayerActivity 是视频页）
+         if(miniAudioOnly){ s("当前为音频播放"); return; }
+         try{
             Intent it=new Intent(MainActivity.this, PlayerActivity.class);
             it.putExtra("url", curPlay);
             it.putExtra("ws", curWs);
@@ -18360,7 +20614,56 @@ boolean ttUrl = isTikTokUrl(curPlay);
     }
     void exitFull(){}
     void doFullscreen(){ openPlayer(); }
-    @Override public void onBackPressed(){ super.onBackPressed(); }
+    long lastBackTs = 0;
+    @Override public void onBackPressed(){
+        // 1) 赞助页开着：先收赞助页
+        if(musicPage != null && musicPage.getVisibility() == View.VISIBLE){
+            musicPage.setVisibility(View.GONE); return;
+        }
+        if(donatePageShowing){ hideDonatePage(); return; }
+        // 2) 登录类 WebView 开着：退出登录页回解析页，不退出 App
+        try{
+            if(dyProfileLoginMode || dyMobileLogin){ stopDyProfileLogin(); return; }
+            if(ytLoginMode){ stopYtLogin(); return; }
+            if(insLoginMode){ stopInsLogin(); return; }
+            if(biliLoginMode){ stopBiliLogin(); return; }
+            if(xhsLoginMode){
+                xhsLoginMode = false;
+                if(web != null){
+                    web.loadUrl("about:blank");
+                    web.setVisibility(View.GONE);
+                    web.setLayoutParams(new LinearLayout.LayoutParams(1, 1));
+                }
+                if(pageParse != null) pageParse.setVisibility(View.VISIBLE);
+                return;
+            }
+        }catch(Throwable t){}
+        // 3) 风控/验证 WebView 铺满时：先收起 WebView
+        try{
+            if(web != null && web.getVisibility() == View.VISIBLE
+                    && web.getLayoutParams() != null
+                    && web.getLayoutParams().width > 10){
+                web.setVisibility(View.GONE);
+                web.setLayoutParams(new LinearLayout.LayoutParams(1, 1));
+                if(curRiskBlocked){ curRiskBlocked = false; hideRiskBar(); }
+                return;
+            }
+        }catch(Throwable t){}
+        // 4) 不在解析页：返回解析页（列表/下载/历史/设置都一样）
+        if(settingsOrCurrentTab != 0){
+            userTapTab = true;
+            switchTab(0);
+            return;
+        }
+        // 5) 已在解析页：连按两次才退出，防误触
+        long now = System.currentTimeMillis();
+        if(now - lastBackTs < 2000){
+            super.onBackPressed();
+        } else {
+            lastBackTs = now;
+            showHintToast("再按一次退出");
+        }
+    }
     void showImageFull(final String url){
         if(url==null||url.length()==0){ s("无图片"); return; }
         s("加载大图...");
@@ -18482,7 +20785,9 @@ boolean ttUrl = isTikTokUrl(curPlay);
         if(idx < 0 || idx >= curXVideos.size()) return;
         String u = curXVideos.get(idx);
         String tag = "视频" + (idx + 1);
-        enqueueDownload(u, tag, "mp4", "视频");
+        // 平台显式传 X；标题用当前推文描述（可能为空，回落 id_tag）
+        String ti = (curDesc != null) ? curDesc : "";
+        enqueueDownloadPlat(u, tag, "mp4", "视频", "", "X", "", "", ti);
     }
 
     /**
@@ -18492,11 +20797,159 @@ boolean ttUrl = isTikTokUrl(curPlay);
     java.util.List<YtParser.YtVideo.Item> ytPlaylist = new java.util.ArrayList<YtParser.YtVideo.Item>();
     int ytIdx = 0;
 
+    private final java.util.concurrent.atomic.AtomicBoolean ytAudioRunning = new java.util.concurrent.atomic.AtomicBoolean();
+    private void exportYtAudio(final YtParser.YtVideo item,String selected){
+        final String source = item.mp3Source(selected);
+        if(!YtParser.isDirectMedia(source) || !item.id.matches("[A-Za-z0-9_-]{11}")){
+            showHintToast("这条视频没有可读取的音轨"); return;
+        }
+        if(!ytAudioRunning.compareAndSet(false,true)){ showHintToast("正在导出 YouTube 音频"); return; }
+        final String id = item.id;
+        final int generation = ytRequestGeneration;
+        final boolean separate = item.hasAudioLink();
+        final String suffix = separate ? (item.webmAudio ? ".webm" : ".m4a") : ".mp4";
+        final File folder = new File(dlDirFor2("YouTube","音频"));
+        progCancel = false;
+        progShow();
+        DypLog.i("YT_MP3_START id="+id+" independent="+separate);
+        new Thread(new Runnable(){ public void run(){
+            File inputFile = null, encoded = null;
+            String saved = "";
+            final String[] failure = {"音轨下载失败，请重新解析"};
+            try{
+                String unique = java.util.UUID.randomUUID().toString();
+                inputFile = new File(getCacheDir(), "yt_in_" + unique + suffix);
+                boolean fetched = InnerDownloader.fetch(source,inputFile,new InnerDownloader.Cb(){
+                    public void onStart(long total){ progSet(0f, separate ? "下载独立音轨" : "下载含音轨的视频"); }
+                    public void onProgress(long done,long total){
+                        progSet(total>0 ? 0.35f*done/total : 0f, "已下载 " + humanSize(done) + (total>0 ? " / " + humanSize(total) : ""));
+                    }
+                    public void onDone(boolean ok, File output,String message){ if(!ok && message!=null && !message.isEmpty()) failure[0]=message; }
+                },null,MainActivity.this);
+                if(!fetched || progCancel) return;
+                failure[0] = "音频转码失败";
+                long duration = Mp3Converter.probeDuration(inputFile.getAbsolutePath());
+                String name = "yt_" + id + "_audio_" + System.currentTimeMillis() + ".mp3";
+                boolean direct = ScopedStore.canWriteDir(folder);
+                encoded = new File(direct ? folder : getCacheDir(), ".yt_"+unique+".mp3");
+                progSet(0.35f,"正在转换为 MP3");
+                boolean ok = Mp3Converter.convert(inputFile.getAbsolutePath(),encoded.getAbsolutePath(),192,duration,new Mp3Converter.Cb(){
+                    public void onProgress(float r,long time){ progSet(0.35f+0.64f*r,"正在转换为 MP3"); }
+                    public void onDone(boolean success,String msg){}
+                });
+                if(!ok || progCancel || !YtFileCheck.hasAudio(encoded)) return;
+                failure[0] = "无法写入音频目录";
+                long bytes = encoded.length();
+                File target = new File(folder,name);
+                if(direct && !target.exists() && encoded.renameTo(target)){
+                    saved=target.getAbsolutePath();
+                    scanMedia(target);
+                }else if(ScopedStore.saveToDownloads(MainActivity.this,encoded,"YouTube/音频",name)!=null){
+                    saved="Download/DYParse/YouTube/音频/" + name;
+                }
+                if(!saved.isEmpty()) DypLog.i("YT_MP3_SAVED id="+id+" bytes="+bytes);
+            }catch(Exception e){ DypLog.i("YT_MP3_ERR id="+id+" type="+e.getClass().getSimpleName()); }
+            finally{
+                if(inputFile!=null){ inputFile.delete(); new File(inputFile.getAbsolutePath()+".part").delete(); }
+                if(encoded!=null) encoded.delete();
+                final boolean ok = !saved.isEmpty();
+                final String msg = ok ? "音频已保存到 " + saved : progCancel ? "已取消音频导出" : failure[0];
+                h.post(new Runnable(){ public void run(){
+                    ytAudioRunning.set(false);
+                    if(isDestroyed() || isFinishing()) return;
+                    if(!dlRunning) progHide();
+                    if(generation == ytRequestGeneration && id.equals(curId)) s(msg);
+                    showHintToast(msg);
+                }});
+            }
+        }},"yt-mp3").start();
+    }
+    private void closeYtPreview(){
+        if(ytPreview != null){ ytPreview.close(); ytPreview = null; }
+    }
+
+    private void showYtOptions(final YtParser.YtVideo item){
+        if(isFinishing() || isDestroyed() || YtParser.embedUrl(item.id).isEmpty()) return;
+        final int generation = ytRequestGeneration;
+        final String watch = YtParser.publicPage(item.pageUrl,item.id);
+        final boolean inPlaylist = ytIdx >= 0 && ytIdx < ytPlaylist.size() && item.id.equals(ytPlaylist.get(ytIdx).id);
+        final int episode = ytIdx;
+        closeYtPreview();
+        if(miniPlayer != null){ miniPlayer.release(); miniPlayer = null; }
+        ++renderGen;
+        miniProxyKey = null; miniPrepared = false; startedUrl = "";
+        ytTracks = null; curGears.clear(); curGearIdx=0;
+        curUrl = watch; curId = item.id; curDesc = item.title;
+        curPlay = curAudio = curFallbackPlay = curBgm = curMusic = curImgs = "";
+        imgUrls.clear(); dynUrls.clear();
+        videoBox.setVisibility(View.GONE); img.setVisibility(View.GONE); actions.setVisibility(View.GONE);
+        String reason = item.ok() ? "本机直链播放失败" : item.err;
+        String title = item.title.isEmpty() ? item.id : item.title.replace('\n',' ').replace('\r',' ');
+        String duration = item.durationSec>0 ? "\n【时长】" + fmt(item.durationSec*1000L) : "";
+        o("【标题】" + title + duration + "\n" + item.trackCards()
+                + "【视频下载】" + reason.replace('\n',' ').replace('\r',' ') + "，暂时无法保存完整视频\n【原页】" + watch);
+        s(item.previewStatus());
+        final Runnable audioAction = !item.hasAudioLink() ? null : new Runnable(){ public void run(){
+            if(generation == ytRequestGeneration && item.id.equals(curId) && ytPreview != null)
+                exportYtAudio(item, "");
+        }};
+        try{
+            ytPreview = new YtOfficialPlayer(this,videoBox,item.id,isDarkMode(),new Runnable(){ public void run(){
+                if(generation == ytRequestGeneration) openUrl(watch);
+            }},new Runnable(){ public void run(){
+                if(generation != ytRequestGeneration) return;
+                if(inPlaylist){ parseYtItem(episode); return; }
+                input.setText(watch); parse();
+            }}, audioAction);
+            if(pageParse.getVisibility()!=View.VISIBLE) ytPreview.pause();
+            if(scrollOut != null) scrollOut.scrollTo(0,0);
+        }catch(RuntimeException e){
+            DypLog.i("YT_PREVIEW_ERR " + e.getClass().getSimpleName());
+            s("官方播放器加载失败，可打开 YouTube 原页");
+            dypDlg().setTitle("YouTube").setMessage("当前无法加载播放器。")
+                .setPositiveButton("打开原页", new android.content.DialogInterface.OnClickListener(){
+                    public void onClick(android.content.DialogInterface d,int which){ openUrl(watch); }
+                }).setNegativeButton("关闭",null).show();
+        }
+    }
+
+    private String youtubeAudio(String selected){
+        if(ytTracks != null) return ytTracks.audioFor(selected);
+        return curAudio == null || YtParser.isRelay(selected) ? "" : curAudio;
+    }
+
+    /** 手动、主页和悬浮窗下载均使用选中的视频及其音轨，保留标题和稳定 ID。 */
+    private boolean enqueueYoutube(String selected, String tag, String id, String title){
+        String au = youtubeAudio(selected);
+        if(ytTracks==null || !ytTracks.containsVideo(selected) || !YtParser.canUseMedia(selected, au)){
+            showHintToast("当前地址不可直连，请重新解析视频");
+            return false;
+        }
+        DypLog.i("YT_DOWNLOAD route=phone"
+                + " separateAudio=" + !au.isEmpty());
+        enqueueDownloadPlat(selected, tag, "mp4", "视频", "", "YouTube", id, "", title, au);
+        return true;
+    }
+
+    private void applyYtTracks(YtParser.YtVideo v){
+        ytTracks = v;
+        miniAudioOnly = false;
+        btnPlay.setVisibility(View.VISIBLE);
+        btnFull.setVisibility(View.VISIBLE);
+        btnAudio.setVisibility(View.VISIBLE);
+        applyGearsFrom(v.gears);
+        for(int i=0; i<curGears.size(); i++){
+            if(v.videoUrl.equals(gearUrl(i))){ curGearIdx=i; break; }
+        }
+        syncGearBtn();
+    }
+
     void showYtPlaylist(final YtParser.YtVideo v){
+        final int playlistGeneration = ytRequestGeneration;
         ytPlaylist.clear();
         ytPlaylist.addAll(v.items);
         ytIdx = 0;
-        s("YouTube 播放列表 · " + ytPlaylist.size() + " 集 · 点标题解析单集");
+        s("YouTube 播放列表 · 首批 " + ytPlaylist.size() + " 集 · 点标题解析单集");
         StringBuilder sb = new StringBuilder();
         sb.append("▶ 点这里解析第一集（列表太长时先点我）\n");
         sb.append("┌── YouTube 播放列表 ──────────────\n");
@@ -18510,6 +20963,7 @@ boolean ttUrl = isTikTokUrl(curPlay);
         // 直接解析第 1 集（列表顶部提示 + 立即执行，避免按钮在屏幕外点不到）
         o(sb.toString());
         h.postDelayed(new Runnable(){ public void run(){
+            if(playlistGeneration != ytRequestGeneration || isDestroyed() || isFinishing()) return;
             if(ytPlaylist.isEmpty()){
                 DypLog.i("YT_AUTO_PARSE_FIRST skip: playlist empty");
                 return;
@@ -18522,6 +20976,14 @@ boolean ttUrl = isTikTokUrl(curPlay);
     /** 解析播放列表里的第 idx 集（0 基） */
     void parseYtItem(final int idx){
         if(idx < 0 || idx >= ytPlaylist.size()){ s("没有这一集"); return; }
+        closeYtPreview();
+        final int itemGeneration = ++ytRequestGeneration;
+        ++renderGen;
+        if(miniPlayer != null){ miniPlayer.release(); miniPlayer = null; }
+        miniProxyKey = null; miniPrepared = false; startedUrl = "";
+        ytTracks = null; curGears.clear(); curGearIdx = 0;
+        curPlay = curAudio = curFallbackPlay = "";
+        actions.setVisibility(View.GONE); videoBox.setVisibility(View.GONE); img.setVisibility(View.GONE);
         ytIdx = idx;
         final YtParser.YtVideo.Item it = ytPlaylist.get(idx);
         s("解析第 " + (idx + 1) + " 集...");
@@ -18529,13 +20991,19 @@ boolean ttUrl = isTikTokUrl(curPlay);
             final YtParser.YtVideo v = YtParser.resolve(MainActivity.this,
                     "https://www.youtube.com/watch?v=" + it.id);
             h.post(new Runnable(){ public void run(){
+                if(itemGeneration != ytRequestGeneration || isFinishing() || isDestroyed()) return;
                 if(v.ok()){
                     webDone = true;
+                    curUrl = v.pageUrl;
+                    applyYtTracks(v);
                     String r = render(v.toResultJson());
-                    DypLog.i("RESULT_BEGIN\n" + r + "\nRESULT_END");
+                    DypLog.i("YT_READY id=" + v.id + " gears=" + v.gears.size());
                     o(r);
                     s("完成(YouTube) 第 " + (idx + 1) + "/" + ytPlaylist.size() + " 集 · 左右滑动切换");
                 } else {
+                    if(!batchRunning && !batchSilent && !YtParser.embedUrl(v.id).isEmpty()){
+                        showYtOptions(v); return;
+                    }
                     s("第 " + (idx + 1) + " 集解析失败");
                     showHintToast(v.err.length() > 0 ? v.err : "解析失败");
                 }
@@ -18789,36 +21257,6 @@ boolean ttUrl = isTikTokUrl(curPlay);
     volatile int batchDlNoUrl = 0;
     volatile int batchDlDetailBlocked = 0;
 
-    /**
-     * 批量下载专用的服务器 TikTok 解析：只返回 JSON 文本，不动任何 UI 状态字段
-     * （parseTikTokByServer 会写 curPlay / curImgs 等，批量场景不能碰）。
-     * 失败返回 ""。
-     */
-    String ttResolveByServerQuiet(String rawUrl){
-        String srv = effSrv();
-        if(srv.length() == 0) return "";
-        HttpURLConnection c = null;
-        try{
-            String full = srv + "/api/tt?url=" + java.net.URLEncoder.encode(rawUrl, "UTF-8");
-            c = openConn(full);
-            c.setRequestProperty("User-Agent", MUA);
-            c.setRequestProperty("Accept", "*/*");
-            c.setConnectTimeout(10000);
-            c.setReadTimeout(25000);
-            int code = c.getResponseCode();
-            String body = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
-            DypLog.i("BATCH_TT_SRVQ http=" + code + " len=" + (body == null ? 0 : body.length()));
-            if(code != 200 || body == null || body.length() == 0) return "";
-            if(body.indexOf("\"ok\":true") < 0 && body.indexOf("\"ok\": true") < 0) return "";
-            return body;
-        }catch(Throwable t){
-            DypLog.i("BATCH_TT_SRVQ_ERR " + t);
-        }finally{
-            try{ if(c != null) c.disconnect(); }catch(Throwable t){}
-        }
-        return "";
-    }
-
     void stepBatchProfileDl(){
         if(batchDlIndex < 0 || batchDlIndex >= batchDlQueue.size()){
             int ok = batchDlOk;
@@ -18880,64 +21318,6 @@ boolean ttUrl = isTikTokUrl(curPlay);
                         TtParser.TtVideo v = TtParser.resolve(MainActivity.this, myUrl2);
                         DypLog.i("BATCH_TT_LOCAL tpl=" + v.template + " v=" + v.hasVideo()
                                 + " imgs=" + v.images.size() + " err=" + v.err);
-                        // 服务器兜底：只在本地完全失败时才试（省掉绝大多数等待）
-                        String srvR = null;
-                        if(!v.ok() && effSrv().length() > 0){
-                            try{
-                                srvR = ttResolveByServerQuiet(myUrl2);
-                            }catch(Throwable t){
-                                DypLog.i("BATCH_TT_SRV_THROW " + t);
-                            }
-                        }
-                        if(!v.ok() && srvR != null && srvR.length() > 0){
-                            // 服务器已经给了完整 JSON，直接按它入队
-                            String sid0 = (myIt.id != null && myIt.id.length() > 0)
-                                    ? myIt.id : str(jget(srvR, "id"));
-                            String type0 = str(jget(srvR, "type"));
-                            String dlObj0 = jobj(srvR, "dl_url");
-                            String vObj0 = jobj(srvR, "video");
-                            String play0 = str(jget(vObj0, "playAddr"));
-                            String uVid0 = str(jget(dlObj0, "video"));
-                            if(uVid0.length() > 0 && !uVid0.startsWith("http"))
-                                uVid0 = effSrv() + uVid0;
-                            String usePlay = play0.length() > 0 ? play0 : uVid0;
-                            if("image".equals(type0)){
-                                String imgArr0 = jarrRaw(dlObj0, "images");
-                                String imgJson0 = jobj(srvR, "images");
-                                String[] rel0 = (imgArr0.length() > 0)
-                                        ? imgArr0.split("\n") : new String[0];
-                                int gi0 = 0;
-                                if(rel0.length > 0){
-                                    for(int i2 = 0; i2 < rel0.length; i2++){
-                                        String iu = rel0[i2].trim();
-                                        if(iu.length() == 0) continue;
-                                        if(!iu.startsWith("http")) iu = effSrv() + iu;
-                                        enqueueDownloadPlat(iu, "图" + (gi0 + 1),
-                                                imgExtOf(iu), "图片", "",
-                                                "TikTok", sid0 + "_" + (gi0 + 1), "", myIt.title);
-                                        gi0++; queued++;
-                                    }
-                                }else{
-                                    String[] urls0 = jarrUrls(imgJson0);
-                                    for(int i2 = 0; i2 < urls0.length; i2++){
-                                        String iu = urls0[i2];
-                                        if(iu == null || iu.indexOf("http") != 0) continue;
-                                        enqueueDownloadPlat(iu, "图" + (gi0 + 1),
-                                                imgExtOf(iu), "图片", "",
-                                                "TikTok", sid0 + "_" + (gi0 + 1), "", myIt.title);
-                                        gi0++; queued++;
-                                    }
-                                }
-                            }else if(usePlay.length() > 0){
-                                enqueueDownloadPlat(usePlay, "视频", "mp4", "视频", "",
-                                        "TikTok", sid0, "", myIt.title);
-                                queued++;
-                            }
-                            DypLog.i("BATCH_TT_SRV_OK idx=" + myIdxO + " type=" + type0
-                                    + " queued=" + queued);
-                        }else if(!v.ok()){
-                            DypLog.i("BATCH_TT_SRV_MISS idx=" + myIdxO + " 本地也失败");
-                        }
                         if(queued == 0 && v != null){
                             String sid = (myIt.id != null) ? myIt.id : v.id;
                             if(v.images.size() > 0){
@@ -19167,7 +21547,8 @@ boolean ttUrl = isTikTokUrl(curPlay);
             // 拿 URL hashCode 当 id 会让同一视频每次算出不同文件名，
             // 去重失效，结果同一个视频下 3 份。
             String sid = (it.id != null) ? it.id : "";
-            enqueueDownload(direct, tag, "mp4", "视频", "", vplat, sid);
+            String ti = (it.title != null) ? it.title : "";
+            enqueueDownload(direct, tag, "mp4", "视频", "", vplat, sid, "", ti);
             batchDlOk++;
             batchDlIndex++;
             s("批量下载 " + batchDlIndex + "/" + batchDlTotal + "：已入队（直链）");
@@ -19516,7 +21897,7 @@ boolean ttUrl = isTikTokUrl(curPlay);
             for(int i = 0; i < subs.length; i++){
                 if(subs[i] == null) continue;
                 if(i == idx){
-                    subs[i].setBackground(makeRoundRect(0x1AFE2C55, 0, 10));
+                    subs[i].setBackground(makeRoundRect(UiPrefs.accentSoft(this, 0x1A), 0, 10));
                     subs[i].setTextColor(actC);
                     subs[i].setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
                 }else{
@@ -19600,10 +21981,11 @@ boolean ttUrl = isTikTokUrl(curPlay);
         // 【关键】文案跟「当前选中的子页签」走，不跟全局解析标志走。
         // 以前用 profileMode/batchCollectMode，切子页签时这俩不变，
         // 于是永远显示最后一次解析来源的名字（用户看到的是「视频/图文解析」）。
-        String _src = listRendering ? listSubName(listSubTab)
-                : (mixMode ? "合集"
-                   : (profileMode ? "主页解析"
-                      : (batchCollectMode ? "批量解析" : "视频/图文解析")));
+String _src = listRendering ? listSubName(listSubTab)
+                : (m163ListSource != null && m163ListSource.length() > 0 ? m163ListSource
+                   : (mixMode ? "合集"
+                    : (profileMode ? "主页解析"
+                       : (batchCollectMode ? "批量解析" : "视频/图文解析"))));
         listHead.setText(pages > 1
                 ? (_src + " · 共 " + n + " 条 · 第 " + (profilePage + 1) + "/" + pages + " 页")
                 : (_src + " · 共 " + n + " 条"));
@@ -19623,7 +22005,7 @@ boolean ttUrl = isTikTokUrl(curPlay);
                             for(int i = 0; i < subs.length; i++){
                                 if(subs[i] == null) continue;
                                 if(i == want){
-                                    subs[i].setBackground(makeRoundRect(0x1AFE2C55, 0, 10));
+                                    subs[i].setBackground(makeRoundRect(UiPrefs.accentSoft(MainActivity.this, 0x1A), 0, 10));
                                     subs[i].setTextColor(actC);
                                     subs[i].setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
                                 }else{
@@ -19657,7 +22039,8 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
                                     : (it.id.length() > 0 && it.id.matches("\\d{15,20}") ? "https://www.tiktok.com/@/video/" + it.id : "");
                             if(u.length() == 0) continue;
                             String tag = "视频" + (i + 1);
-                            enqueueDownload(u, tag, "mp4", "视频");
+                            String ti = (it.title != null) ? it.title : "";
+                            enqueueDownloadPlat(u, tag, "mp4", "视频", "", "TikTok", it.id, "", ti);
                             added++;
                         }
                         s("已加入下载队列：" + added + " 条");
@@ -19720,8 +22103,7 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.VERTICAL);
             row.setPadding(dp(12), dp(10), dp(12), dp(10));
-            row.setBackground(makeRoundRect(curDark ? 0xFF24272F : 0xFFFFFFFF,
-                    curDark ? 0xFF333842 : 0xFFE1E4E9, 12));
+            row.setBackground(makeRoundRect(UiPrefs.palette(MainActivity.this)[2], UiPrefs.palette(MainActivity.this)[4], 12));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             lp.bottomMargin = dp(8);
@@ -19763,7 +22145,7 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
             if(t.length() == 0) t = it.id;
             title.setText((i + 1) + ". " + t);
             title.setTextSize(13);
-            title.setTextColor(curDark ? 0xFFE8EAF0 : 0xFF1A1C22);
+            title.setTextColor(UiPrefs.palette(MainActivity.this)[5]);
             title.setPadding(0, 0, 0, dp(6));
             title.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
                 switchTab(0);
@@ -19776,10 +22158,38 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
             TextView btnDl = new TextView(this);
             btnDl.setText("下载");
             btnDl.setTextSize(12);
-            btnDl.setTextColor(0xFFFE2C55);
+            btnDl.setTextColor(UiPrefs.accentColor(this));
             btnDl.setPadding(dp(10), dp(5), dp(10), dp(5));
-            btnDl.setBackground(makeRoundRect(0x1AFE2C55, 0, 8));
+            btnDl.setBackground(makeRoundRect(UiPrefs.accentSoft(this, 0x1A), 0, 8));
             btnDl.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){
+                // 网易云音乐列表条目：走单曲解析拿直链，再取默认音质档入队
+                boolean isM163 = (it.url != null && it.url.contains("music.163.com"))
+                        || (it.id != null && it.id.matches("\\d{6,}") && it.plat != null
+                            && it.plat.contains("网易云"));
+                if(isM163 && (it.kind == ProfileParser.KIND_MUSIC || it.url.contains("/song"))){
+                    String songUrl = it.url;
+                    if(songUrl.length() == 0 && it.id.length() > 0) songUrl = "https://music.163.com/song?id=" + it.id;
+                    final String fSongUrl = songUrl;
+                    s("解析网易云第 " + (idx + 1) + " 首直链…");
+                    new Thread(new Runnable(){ public void run(){
+                        final Music163Parser.Song sg = Music163Parser.resolve(fSongUrl);
+                        h.post(new Runnable(){ public void run(){
+                            if(sg.ok && sg.playUrl != null && sg.playUrl.length() > 8){
+                                String ext = (sg.playBr != null && (sg.playBr.equals("797") || sg.playBr.equals("999"))) ? "flac" : "mp3";
+                                String ti = (it.title != null && it.title.length() > 0) ? it.title : sg.name;
+                                enqueueDownloadPlat(sg.playUrl, "音乐" + (idx + 1), ext, "音乐",
+                                        "", "网易云音乐", sg.id, "", ti);
+                                s("已加入下载队列：第 " + (idx + 1) + " 首（" + ti + "）");
+                                showHintToast("已加入下载队列");
+                            } else {
+                                s("第 " + (idx + 1) + " 首解析失败："
+                                        + (sg.err.length() > 0 ? sg.err.replace("\n", " ") : "无直链"));
+                                showHintToast("这首拿不到音频直链");
+                            }
+                        }});
+                    }}).start();
+                    return;
+                }
                 // 快手条目：列表响应里的 mainMvUrl 就是正常视频直链，直接入队
                 boolean isKs = (it.url != null && it.url.contains("kuaishou.com"))
                         || (it.directUrl != null && it.directUrl.contains("kwimgs"))
@@ -19787,7 +22197,10 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
                         || (it.directUrl != null && it.directUrl.contains("yximgs"))
                         || (it.directUrl != null && it.directUrl.contains("ksyungslb"));
                 if(isKs && it.directUrl != null && it.directUrl.length() > 0){
-                    enqueueDownload(it.directUrl, "视频" + (idx + 1), "mp4", "视频");
+                    // 快手直链：平台/稳定 id/标题一次给全，文件名和目录都不再猜
+                    String ti = (it.title != null) ? it.title : "";
+                    enqueueDownloadPlat(it.directUrl, "视频" + (idx + 1), "mp4", "视频",
+                            "", "快手", it.id, "", ti);
                     s("已加入下载队列：第 " + (idx + 1) + " 条（快手直链）");
                     showHintToast("已加入下载队列");
                     return;
@@ -19797,9 +22210,9 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
                 if(u.length() == 0){ s("该条无链接"); return; }
                 boolean isDy = u.contains("iesdouyin.com") || u.contains("douyin.com");
                 boolean isYt = YtParser.isYtUrl(u);
-                // YouTube 主页下载：走服务器中转（服务器有代理，不风控）
+                // YouTube 主页下载复用单视频的网络设置
                 if(isYt && it.id != null && it.id.length() > 0){
-                    // YouTube 主页下载：走服务器解析拿直链，同单视频链路
+                    // 完成解析后按选中的音视频轨入队
                     pendingAutoDlTag = "视频" + (idx + 1);
                     pendingAutoDlIdx = idx;
                     stopProfileMode();
@@ -19823,7 +22236,11 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
                     h.post(new Runnable(){ public void run(){
                         if(dlUrl != null && dlUrl.length() > 0){
                             String tag = "视频" + (idx + 1);
-                            enqueueDownload(dlUrl, tag, "mp4", "视频");
+                            // 平台按条目 URL 判（列表条目都知道自己是谁），标题也带上
+                            String pNow = platOf(finalU);
+                            String ti = (it.title != null) ? it.title : "";
+                            enqueueDownloadPlat(dlUrl, tag, "mp4", "视频",
+                                    "", pNow, it.id, "", ti);
                             s("已加入下载队列：第 " + (idx + 1) + " 条");
                             showHintToast("已加入下载队列");
                         } else {
@@ -19854,7 +22271,7 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
                 TextView dur = new TextView(this);
                 dur.setText("  " + it.durSec + "s");
                 dur.setTextSize(11);
-                dur.setTextColor(curDark ? 0xFF8A8F9C : 0xFF9AA0AC);
+                dur.setTextColor(UiPrefs.palette(MainActivity.this)[6]);
                 dur.setGravity(android.view.Gravity.CENTER_VERTICAL);
                 btns.addView(dur);
             }
@@ -19891,6 +22308,20 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
         final String target = it.url.length() > 0 ? it.url
                 : (it.id.length() > 0 && it.id.matches("\\d{15,20}") ? "https://www.tiktok.com/@/video/" + it.id : "");
         if(target.length() == 0){ s("该条无链接"); return; }
+        // ===== 音乐歌手列表里的单曲：直接走主解析入口（QQ/酷狗/酷我）=====
+        // 这些链接 built-in 解析器已能识别（酷狗 hash / 酷我 id / QQ mid），
+        // 交给 loadForParse 复用完整的音质档渲染 + 播放 + 下载链路。
+        String plat = it.plat == null ? "" : it.plat;
+        if(plat.contains("酷狗") || plat.contains("酷我") || plat.contains("QQ")
+                || target.indexOf("kugou.com") >= 0 || target.indexOf("kuwo.cn") >= 0
+                || target.indexOf("y.qq.com") >= 0){
+            DypLog.i("LIST_MUSIC_ITEM idx=" + idx + " plat=" + plat + " url=" + target);
+            input.setText(target);
+            input.setSelection(target.length());
+            s("解析第 " + (idx + 1) + " 条...");
+            loadForParse(target);
+            return;
+        }
         // 【列表直链 → 走正常渲染，而不是直接下载】
         //
         // 主页解析时已经把真实媒体直链拿到了（directUrl），
@@ -19917,8 +22348,6 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
             xv.videoPoster.add(it.cover == null ? "" : it.cover);
             s("解析第 " + (idx + 1) + " 条...");
             webDone = true;
-            xSrvUsable = xv.serverUsable;
-            xSrvReason = xv.serverReason;
             switchTab(0);   // 回到解析页，和正常解析一致
             // render() 内部会 post 到 UI 线程，和单推文解析同一条路径
             String r = render(xv.toResultJson());
@@ -20124,7 +22553,7 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
     }
 
     /** 把一条作品 URL 解析成可直接下载的直链（按平台分发）。
-     *  YouTube：走服务器 yt parse，返回 /api/yt/file 中转
+     *  YouTube：手机直连
      *  TikTok：走 TtParser 服务器解析，返回中转直链
      *  X：走 XParser 服务器解析，返回 /api/x/dl 中转
      *  抖音/快手：本地解析路径（原始直链）
@@ -20142,16 +22571,6 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
                 return null;
             }
             if(TtParser.isTtUrl(url)){
-                // TikTok：优先服务器中转（无需用户代理），失败回退本地解析
-                try{
-                    String r = parseTikTokByServer(url);
-                    if(r != null){
-                        // parseTikTokByServer 会把 curPlay 设成中转地址
-                        if(curPlay != null && curPlay.length() > 0) return curPlay;
-                    }
-                }catch(Throwable t){
-                    DypLog.i("TT_SRV_FALLBACK " + t);
-                }
                 TtParser.TtVideo tv = TtParser.resolve(this, url);
                 if(tv.ok() && tv.hasVideo()){
                     return tv.playUrl.length() > 0 ? tv.playUrl : tv.downloadUrl;
@@ -20159,7 +22578,7 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
                 return null;
             }
             if(XParser.isXUrl(url)){
-                XParser.XVideo v = XParser.resolveServerOnly(this, url);
+                XParser.XVideo v = XParser.resolve(this, url);
                 if(v.ok() && v.hasVideo()) return v.firstVideo();
                 return null;
             }
@@ -20181,68 +22600,6 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
         if(ytPlaylist.isEmpty()){ s("当前不是播放列表"); return; }
         if(ytIdx >= ytPlaylist.size() - 1){ showHintToast("已经是最后一集"); return; }
         parseYtItem(ytIdx + 1);
-    }
-
-    /** 外链卡片深挖：走服务器 /api/link/resolve，返回 render 用的 JSON */
-    String resolveCardLink(String cardUrl){
-        try{
-            String srv = effSrv();
-            if(srv.length() == 0) return null;
-            String api = srv + "/api/link/resolve?url=" + java.net.URLEncoder.encode(cardUrl, "UTF-8");
-            HttpURLConnection c = (HttpURLConnection) new java.net.URL(api).openConnection();
-            c.setRequestProperty("User-Agent", MUA);
-            c.setRequestProperty("Accept", "application/json,*/*");
-            // HMAC 鉴权
-            String ts = String.valueOf(System.currentTimeMillis() / 1000);
-            String nonce = java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-            String path = "/api/link/resolve";
-            String msg = path + "\n" + ts + "\n" + nonce;
-            String key = srvHmacKeyS(this);
-            if(key.length() > 0){
-                javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
-                mac.init(new javax.crypto.spec.SecretKeySpec(key.getBytes("UTF-8"), "HmacSHA256"));
-                byte[] raw = mac.doFinal(msg.getBytes("UTF-8"));
-                StringBuilder sb = new StringBuilder();
-                for(byte b : raw) sb.append(String.format("%02x", b));
-                c.setRequestProperty("X-TS", ts);
-                c.setRequestProperty("X-NONCE", nonce);
-                c.setRequestProperty("X-SIGN", sb.toString());
-            }
-            c.setConnectTimeout(20000);
-            c.setReadTimeout(30000);
-            int code = c.getResponseCode();
-            java.io.InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
-            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
-            int n;
-            while((n = in.read(buf)) > 0) bo.write(buf, 0, n);
-            in.close();
-            c.disconnect();
-            String body = bo.toString("UTF-8");
-            DypLog.i("LINK_RESOLVE http=" + code + " len=" + body.length());
-            if(code != 200) return null;
-            Object root = XParser.Json.parse(body);
-            if(!(root instanceof java.util.Map)) return null;
-            java.util.Map r = (java.util.Map) root;
-            Object okObj = r.get("ok");
-            boolean ok = Boolean.TRUE.equals(okObj) || "true".equals(String.valueOf(okObj));
-            if(!ok) return null;
-            String vurl = String.valueOf(r.get("video_url"));
-            if(vurl == null || vurl.length() == 0) return null;
-            // 转成 render 认识的 JSON
-            StringBuilder b = new StringBuilder(512);
-            b.append('{');
-            b.append("\"i_id\":\"").append("card").append("\",");
-            b.append("\"i_platform\":\"外链\",");
-            b.append("\"i_play\":\"").append(vurl.replace("\"", "\\\"")).append("\"");
-            String title = r.get("title") == null ? "" : String.valueOf(r.get("title"));
-            if(title.length() > 0) b.append(",\"i_desc\":\"").append(title.replace("\"", "\\\"")).append("\"");
-            b.append('}');
-            return b.toString();
-        }catch(Throwable t){
-            DypLog.i("LINK_CARD_ERR " + t);
-            return null;
-        }
     }
 
     /** 大文件阈值：超过 300MB 就当原片处理，先问用户下哪个画质 */
@@ -20289,49 +22646,8 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
         }}).start();
     }
 
-    /** 下载视频前的大文件提醒：
-     *  内置代理开着 → X/YouTube 走服务器中转（弹确认）；
-     *  关着 → 直连（用户自己代理 / TUN 生效），直接下。 */
-    void warnBigOverseas(final Runnable then){
-        final boolean isX = isXDomain(curUrl);
-        final boolean isYt = YtParser.isYtUrl(curUrl);
-        if(!isX && !isYt){
-            then.run();
-            return;
-        }
-        // 内置代理关着：走用户自己的网络（含用户自己挂的代理/TUN），直接下
-        if(!ProxyPolicy.builtinOn(this)){
-            then.run();
-            return;
-        }
-        if(isX && !xSrvUsable){
-            showHintToast("服务器代理流量不可用，请关闭内置代理走自己的网络后重试");
-            return;
-        }
-        String msg;
-        if(isYt){
-            msg = "YouTube 将走服务器中转下载：\n"
-                + "解析接口在国内被墙，必须服务器中转。\n\n"
-                + "速度受服务器带宽限制（约 250KB/s）。\n\n"
-                + "仍要继续下载吗？";
-        } else {
-            msg = "内置代理已开启，这个大文件将走我们服务器的机场流量下载，"
-                + "速度受服务器带宽限制（约 250KB/s），且会消耗机场流量。\n\n"
-                + "想更快？关闭内置代理，用你自己的网络 / 代理直连。\n\n"
-                + "仍要继续走服务器下载吗？";
-        }
-        dypDlg()
-            .setTitle(isYt ? "YouTube 走服务器下载" : "境外视频走服务器下载")
-            .setMessage(msg)
-            .setPositiveButton("继续下载", new android.content.DialogInterface.OnClickListener(){
-                public void onClick(android.content.DialogInterface d, int w){ then.run(); }
-            })
-            .setNegativeButton("取消", new android.content.DialogInterface.OnClickListener(){
-                public void onClick(android.content.DialogInterface d, int w){ d.dismiss(); }
-            })
-            .show();
-    }
-
+    /** 下载前提醒：纯本地直连，直接下。 */
+    void warnBigOverseas(final Runnable then){ then.run(); }
 
     /** 下载：视频 → mp4；图集 → 多选列表；实况图 → 封装实况照片 */
     void doDownload(){
@@ -20354,17 +22670,53 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
             showXVideoPicker();
             return;
         }
-        // X 且服务器机场流量不可用：提示用户自己挂代理（媒体 CDN 被 DNS 污染，直连必挂）
-        if(isXDomain(curUrl) && !xSrvUsable){
-            showHintToast("服务器代理流量不可用，请自行挂代理后重试下载");
-        }
         boolean hasImgs = imgUrls != null && imgUrls.size() > 0;
         if(!hasImgs && (curPlay == null || curPlay.length() == 0)){ s("无可下载地址"); return; }
-        // 网易云音乐：音频下载（分类「音乐」，扩展名按实际音质）
-        //   curPlay 是 mp3/flac 直链，不能走下面的「视频 mp4」分支
-        if(isMusic163Domain(curUrl)){
-            String ext = (curPlay != null && curPlay.indexOf(".flac") >= 0) ? "flac" : "mp3";
-            enqueueDownloadWithAudio(curPlay, "音频", ext, "音乐", "", "");
+        // 音乐平台（网易云 / 汽水）：音频下载（分类「音乐」，扩展名按实际音质）
+        //   curPlay 是 mp3/flac/wav/m4a 直链，不能走下面的「视频 mp4」分支
+        //   MV（curIsMv=true）例外：走视频 mp4 分支
+        if(isMusicPlatform() && !curIsMv){
+            final String murl = curPlay;
+            // 优先级已设置（v2.1.9）：自动按优先级取音质档，不弹窗
+            int prioIdx = gearPreferIdx();
+            if(prioIdx >= 0 && gearUrl(prioIdx).length() > 0){
+                String u = gearUrl(prioIdx);
+                String ext = extForGear(prioIdx);
+                DypLog.i("MUSIC_PRIO idx=" + prioIdx + " " + curGears.get(prioIdx)[0]);
+                enqueueDownloadWithAudio(u, "音频", ext, "音乐", "", "");
+                s("已加入下载队列（音乐·" + ext + "）");
+                showHintToast("音质：" + curGears.get(prioIdx)[0]);
+                return;
+            }
+            // 多音质：有 tracks 就让用户选
+            if(curGears.size() > 1){
+                final String[] labels = new String[curGears.size()];
+                for(int i = 0; i < curGears.size(); i++){
+                    labels[i] = (i == curGearIdx ? "▶ " : "") + (curGears.get(i)[0].length() > 0 ? curGears.get(i)[0] : "档" + (i + 1));
+                }
+                dypDlg()
+                    .setTitle("选择音质（共 " + curGears.size() + " 档）")
+                    .setSingleChoiceItems(labels, curGearIdx, new android.content.DialogInterface.OnClickListener(){
+                        public void onClick(android.content.DialogInterface d, int which){
+                            d.dismiss();
+                            String u = gearUrl(which);
+                            if(u == null || u.length() == 0){ showHintToast("这一档没有地址"); return; }
+                            curGearIdx = which;
+                            curPlay = u;
+                            startedUrl = "";
+                            DypLog.i("MUSIC_PICK idx=" + which + " " + curGears.get(which)[0]);
+                            String ext = extForGear(which);
+                            enqueueDownloadWithAudio(u, "音频", ext, "音乐", "", "");
+                            s("已加入下载队列（音乐·" + ext + "）");
+                            showHintToast("音质：" + curGears.get(which)[0]);
+                        }
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+                return;
+            }
+            String ext = extForGear(curGearIdx);
+            enqueueDownloadWithAudio(murl, "音频", ext, "音乐", "", "");
             s("已加入下载队列（音乐·" + ext + "）");
             return;
         }
@@ -20372,23 +22724,39 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
         // 视频（无图集）：大文件提醒后直接下 mp4（分类：视频）
         if(!hasImgs){
             warnBigOverseas(new Runnable(){ public void run(){
-                // YouTube：直链绑服务器解析 IP（手机直连 403），下载走服务器流式中转；
-                // 服务器已异步缓存合并好的 mp4，二次下载直接吃缓存
-                if(YtParser.isYtUrl(curUrl) || (curPlay != null && curPlay.indexOf("/api/yt/stream") >= 0)){
-                    String dlPlay = curPlay;
-                    if(dlPlay == null || (dlPlay.indexOf("googlevideo") >= 0 || dlPlay.indexOf("videoplayback") >= 0)){
-                        // 直链 403 下不了，换服务器中转
-                        String srv = effSrvS(MainActivity.this);
-                        if(srv.length() > 0 && curId.length() > 0){
-                            dlPlay = srv + "/api/yt/stream?id=" + curId + "&uid=" + ytUid(MainActivity.this);
-                        }
-                    }
-                    enqueueDownloadWithAudio(dlPlay, "视频", "mp4", "视频", "", "");
+                if(YtParser.isYtUrl(curUrl) || YtParser.isRelay(curPlay)){
+                    final int request = ytRequestGeneration;
+                    int pref = gearPreferIdx();
+                    if(pref >= 0 && !gearUrl(pref).isEmpty()){
+                        enqueueYoutube(gearUrl(pref), "视频", curId, curDesc);
+                    }else if(dlPickGearOn() && curGears.size() > 1){
+                        pickGearThen(new Runnable2(){ public void run(String url, int idx){
+                            if(request == ytRequestGeneration) enqueueYoutube(url, "视频", curId, curDesc);
+                        }});
+                    }else enqueueYoutube(curPlay, "视频", curId, curDesc);
                     return;
                 }
                 // 其他平台 direct：带独立音轨，下载后本地合成
                 String au = (curAudio != null && curAudio.startsWith("http")) ? curAudio : "";
-                // 抖音：4K 原片可能 1~2GB，先探测体积让用户选画质（非 4K 不打扰）
+                // 多档画质：任何平台解析出了多档（抖音/头条/微博/小红书/腾讯/轻量平台）
+                // 就弹选择；单档或无档位信息直接下当前地址
+                // 优先级已设置（v2.1.9）：自动按优先级取档，不弹窗
+                int prioIdx = gearPreferIdx();
+                if(prioIdx >= 0 && gearUrl(prioIdx).length() > 0){
+                    DypLog.i("DL_GEAR_PRIO idx=" + prioIdx + " " + gearLabel(prioIdx));
+                    enqueueDownloadWithAudio(gearUrl(prioIdx), "视频", extOf(gearUrl(prioIdx)), "视频", "", au);
+                    return;
+                }
+                if(dlPickGearOn() && curGears.size() > 1){
+                    final String auF2 = au;
+                    pickGearThen(new Runnable2(){
+                        public void run(String url, int idx){
+                            enqueueDownloadWithAudio(url, "视频", extOf(url), "视频", "", auF2);
+                        }
+                    });
+                    return;
+                }
+                // 抖音专属：4K 原片可能 1~2GB，先探测体积让用户选画质（非 4K 不打扰）
                 boolean isDy = !isXDomain(curUrl) && !YtParser.isYtUrl(curUrl)
                         && KsParser.isKsUrl(curUrl) == false && BiliParser.isBiliUrl(curUrl) == false
                         && !isTikTokUrl(curUrl) && !InsParser.isInsUrl(curUrl);
@@ -20416,6 +22784,15 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
                 }
                 enqueueDownloadWithAudio(curPlay, "视频", "mp4", "视频", "", au);
             }});
+            return;
+        }
+
+        // TikTok 图集下载前动轨为空：打开网页抓实况动轨（不走第三方 API）
+        boolean anyDyn = false;
+        for(String d : dynUrls) if(d != null && d.length() > 0) anyDyn = true;
+        if(!anyDyn && !ttLiveRefetched && isTikTokUrl(curUrl)){
+            ttLiveRefetched = true;
+            startTtLiveWebCapture(curUrl);
             return;
         }
 
@@ -20459,16 +22836,18 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
                              // 多张时附上序号，避免互相覆盖
                              if(n > 1) nb = nb + "_" + (i + 1);
                              if(live.length() > 0){
-                                 downloadQueue.add(new DlTask(
-                                     imgUrls.get(i), "实况" + (i + 1), "jpg", "动图", "", live, nb));
+                                 DlTask lt1 = new DlTask(imgUrls.get(i), "实况" + (i + 1), "jpg", "动图", "", live, nb);
+                                 lt1.bgmUrl = curBgm == null ? "" : curBgm;
+                                 downloadQueue.add(lt1);
                              } else {
                                  downloadQueue.add(new DlTask(
                                      imgUrls.get(i), "图" + (i + 1), "jpg", "图片", "", "", nb));
                              }
                          } else if(live.length() > 0){
                              // 实况 → 动图目录
-                             downloadQueue.add(new DlTask(
-                                 imgUrls.get(i), "实况" + (i + 1), "jpg", "动图", "", live));
+                             DlTask lt2 = new DlTask(imgUrls.get(i), "实况" + (i + 1), "jpg", "动图", "", live);
+                             lt2.bgmUrl = curBgm == null ? "" : curBgm;
+                             downloadQueue.add(lt2);
                          } else {
                              downloadQueue.add(new DlTask(
                                  imgUrls.get(i), "图" + (i + 1), "jpg", "图片", "", ""));
@@ -20490,16 +22869,18 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
                          if(nb.length() > 0){
                              if(n > 1) nb = nb + "_" + (i + 1);
                              if(live.length() > 0){
-                                 downloadQueue.add(new DlTask(
-                                     imgUrls.get(i), "实况" + (i + 1), "jpg", "动图", "", live, nb));
+                                 DlTask lt1 = new DlTask(imgUrls.get(i), "实况" + (i + 1), "jpg", "动图", "", live, nb);
+                                 lt1.bgmUrl = curBgm == null ? "" : curBgm;
+                                 downloadQueue.add(lt1);
                              } else {
                                  downloadQueue.add(new DlTask(
                                      imgUrls.get(i), "图" + (i + 1), "jpg", "图片", "", "", nb));
                              }
                          } else if(live.length() > 0){
                              // 实况 → 动图目录
-                             downloadQueue.add(new DlTask(
-                                 imgUrls.get(i), "实况" + (i + 1), "jpg", "动图", "", live));
+                             DlTask lt2 = new DlTask(imgUrls.get(i), "实况" + (i + 1), "jpg", "动图", "", live);
+                             lt2.bgmUrl = curBgm == null ? "" : curBgm;
+                             downloadQueue.add(lt2);
                          } else {
                              downloadQueue.add(new DlTask(
                                  imgUrls.get(i), "图" + (i + 1), "jpg", "图片", "", ""));
@@ -20532,6 +22913,26 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
                     DypLog.i("LIVE_MP4_FAIL len=" + (mp4 == null ? -1 : mp4.length));
                     appLog("下载", "✗ 实况动轨下载失败");
                     return false;
+                }
+                // 开关开启且有 BGM：混音后存 MP4
+                if(liveBgmMuxOn() && task.bgmUrl != null && task.bgmUrl.startsWith("http")){
+                    h.post(new Runnable(){ public void run(){
+                        progSet(0.6f, "下载背景音乐…");
+                    }});
+                    byte[] bgm = httpGetBytes(task.bgmUrl);
+                    if(bgm != null && bgm.length > 1000){
+                        h.post(new Runnable(){ public void run(){
+                            progSet(0.8f, "混入背景音乐…");
+                        }});
+                        if(LiveExporter.muxBgm(mp4, bgm, target, getCacheDir())){
+                            DypLog.i("LIVE_MODE_MP4_BGM ok size=" + target.length());
+                            appLog("下载", "✓ 实况 MP4+BGM " + target.getName()
+                                    + "  " + InnerDownloader.sizeText(target.length()));
+                            try{ savedDirs.add(target.getParentFile().getAbsolutePath()); }catch(Throwable t){}
+                            return true;
+                        }
+                        DypLog.i("LIVE_MODE_MP4_BGM_FAIL 回落纯动轨");
+                    }
                 }
                 h.post(new Runnable(){ public void run(){
                     progSet(0.9f, "保存动轨…");
@@ -20659,6 +23060,10 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
             }, curSession, this);
             if(!aOk || aTmp.length() < 1024){
                 DypLog.i("YT_DUAL_A_FAIL len=" + (aTmp.exists() ? aTmp.length() : -1));
+                if("YouTube".equals(task.plat)){
+                    appLog("下载", "✗ YouTube 音轨下载失败，请重试");
+                    return false;
+                }
                 appLog("下载", "✗ 音轨下载失败，改用纯视频轨");
                 // 音轨失败不整体失败：直接改名视频轨为最终文件
                 try{ if(target.exists()) target.delete(); vTmp.renameTo(target); }catch(Throwable t){}
@@ -20670,7 +23075,7 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
             }});
             boolean mOk = muxMp4(vTmp.getAbsolutePath(), aTmp.getAbsolutePath(), target.getAbsolutePath());
             DypLog.i("YT_DUAL_MUX ok=" + mOk + " out=" + (target.exists() ? target.length() : -1));
-            appLog("下载", (mOk ? "✓ 视频+音轨已合成 " : "✗ 合成失败 ")
+            if(!mOk || !"YouTube".equals(task.plat)) appLog("下载", (mOk ? "✓ 视频+音轨已合成 " : "✗ 合成失败 ")
                     + target.getName() + "  " + InnerDownloader.sizeText(target.length()));
             if(mOk){
                 try{ savedDirs.add(target.getParentFile().getAbsolutePath()); }catch(Throwable t){}
@@ -20761,34 +23166,1511 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
         }
     }
 
-    /** 下载 BGM：抖音 detail 给的完整背景音乐 MP3 直链，无需转码 */
+    // ==================== 画质与音频方式（v2.1.7） ====================
+
+    /** 平台名 → 文件前缀（mediaPfx 的补充：按 platOf 的结果定前缀） */
+    static String mediaPfxOfPlat(String plat){
+        if(plat == null || plat.length() == 0) return "dl_";
+        if("抖音".equals(plat)) return "dy_";
+        if("快手".equals(plat)) return "ks_";
+        if("B站".equals(plat)) return "bl_";
+        if("小红书".equals(plat)) return "xhs_";
+        if("微信视频号".equals(plat)) return "sph_";
+        if("微信公众号".equals(plat)) return "wxmp_";
+        if("微博".equals(plat)) return "wb_";
+        if("今日头条".equals(plat)) return "ttoutiao_";
+        if("西瓜视频".equals(plat)) return "xg_";
+        if("AcFun".equals(plat)) return "ac_";
+        if("好看视频".equals(plat)) return "hk_";
+        if("最右".equals(plat)) return "zy_";
+        if("皮皮虾".equals(plat)) return "ppx_";
+        if("皮皮搞笑".equals(plat)) return "ppgg_";
+        if("微视".equals(plat)) return "ws_";
+        if("豆包".equals(plat)) return "db_";
+        if("腾讯视频".equals(plat)) return "txv_";
+        if("TikTok".equals(plat)) return "tt_";
+        if("X".equals(plat)) return "x_";
+        if("YouTube".equals(plat)) return "yt_";
+        if("Instagram".equals(plat)) return "ins_";
+        if("网易云音乐".equals(plat)) return "m163_";
+        return "dl_";
+    }
+
+    /** 把各 Parser 的 gears 列表灌进 curGears（统一 4 字段格式 {label,url,w,h} → 9 列）。
+     *  各 Parser 的 gears 元素结构：
+     *    [0]=档位名 [1]=url [2]=宽  [3]=高   （Misc/Toutiao/Weibo/Xhs）
+     *    [0]=档位名 [1]=url [2]=大小 [3]=空  （TxParser）
+     *  灌入后 curGears 按已有顺序（各 Parser 已排好：最优在前）。
+     *  @return 灌入的档数 */
+    int applyGearsFrom(java.util.List<String[]> src){
+        curGears.clear();
+        curGearIdx = 0;
+        synthGearMode = false;
+        if(src == null || src.size() == 0) return 0;
+        int added = 0;
+        for(int i = 0; i < src.size(); i++){
+            String[] g = src.get(i);
+            if(g == null || g.length < 2) continue;
+            String u = g[1] == null ? "" : g[1];
+            if(u.length() == 0) continue;
+            String w = (g.length > 2) ? (g[2] == null ? "0" : g[2]) : "0";
+            String h = (g.length > 3) ? (g[3] == null ? "0" : g[3]) : "0";
+            curGears.add(new String[]{
+                g[0] == null ? "" : g[0],     // [0] 档位名
+                String.valueOf(30 - i),       // [1] 清晰度等级（Parser 已按最优排序）
+                "0", "0", "0",                // [2][3][4] 码率/HDR/HEVC 未知
+                w, h,                         // [5][6] 宽高
+                "0",                          // [7] 帧率
+                u                             // [8] 地址
+            });
+            added++;
+        }
+        DypLog.i("GEARS_APPLY n=" + added
+                + (added > 0 ? " best=" + gearLabel(0) : ""));
+        dedupeGears();
+        return added;
+    }
+    /** 画质归纳去重：同档分辨率只保留最优一条，重复 URL 全删。
+     *  档位划分：8K(>=2000) / 4K(>=1400) / 1080P(>=900) / 720P(>=600)
+     *           / 540P(>=400) / 480P(>=300) / 360P(>=200) / 低清(其余)
+     *  同一档内按顺序保留第一条（Parser 已按画质从高到低排序），
+     *  但「高帧率变体」（>=50fps）与「HDR/H.265」认为是不同编码档，仍保留。
+     *  档位名已知时（如 normal_4k）按档位名判断；未知时按短边像素判断。 */
+    void dedupeGears(){
+        if(curGears.size() <= 1) return;
+        int before = curGears.size();
+        java.util.List<String[]> out = new java.util.ArrayList<String[]>();
+        java.util.HashSet<String> seen = new java.util.HashSet<String>();
+        java.util.HashSet<String> seenUrl = new java.util.HashSet<String>();
+        // 音乐平台（网易云/汽水）：档位无分辨率，只按 URL 去重，
+        // 不能走下面的分辨率分桶，否则「无损/320/192/128」会被压成一档。
+        boolean isMusic = isMusicPlatform();
+        for(int i = 0; i < curGears.size(); i++){
+            String[] g = curGears.get(i);
+            if(g == null || g.length < 9) continue;
+            String u = g[8] == null ? "" : g[8];
+            if(u.length() == 0) continue;
+            if(!seenUrl.add(u)) continue;   // 完全相同的直链只留一条
+            if(isMusic){
+                out.add(g);
+                continue;
+            }
+            int w = (int)parseLong(g[5], 0);
+            int h = (int)parseLong(g[6], 0);
+            int shortSide = Math.min(w, h);
+            int fps = (int)parseLong(g[7], 0);
+            String bucket;
+            if(shortSide >= 2000) bucket = "8k";
+            else if(shortSide >= 1400) bucket = "4k";
+            else if(shortSide >= 900) bucket = "1080";
+            else if(shortSide >= 600) bucket = "720";
+            else if(shortSide >= 400) bucket = "540";
+            else if(shortSide >= 300) bucket = "480";
+            else if(shortSide >= 200) bucket = "360";
+            else {
+                // 没有分辨率：用档位名映射（normal_4k / adapt_1080_1 ...）
+                String nm = gearNameLabel(g[0] == null ? "" : g[0]);
+                if(nm.indexOf("8K") >= 0) bucket = "8k";
+                else if(nm.indexOf("4K") >= 0) bucket = "4k";
+                else if(nm.indexOf("1080") >= 0) bucket = "1080";
+                else if(nm.indexOf("720") >= 0) bucket = "720";
+                else if(nm.indexOf("540") >= 0) bucket = "540";
+                else if(nm.indexOf("480") >= 0) bucket = "480";
+                else if(nm.indexOf("360") >= 0) bucket = "360";
+                else bucket = "other";
+            }
+            String key = bucket;
+            if(fps >= 50) key = bucket + "_fps";          // 高帧率是另一个档
+            if("1".equals(g[3])) key = key + "_hdr";      // HDR 也单独留
+            if("1".equals(g[4])) key = key + "_hevc";
+            if(seen.add(key)) out.add(g);
+        }
+        if(out.size() < before){
+            curGears.clear();
+            curGears.addAll(out);
+            if(curGearIdx >= curGears.size()) curGearIdx = 0;
+            DypLog.i("GEARS_DEDUPE before=" + before + " after=" + curGears.size());
+        }
+    }
+
+    /** 灌入后同步按钮显隐（画质按钮只在多档时出现）
+     *  网易云这类音乐平台按钮文字用「音质」，其余平台用「画质」。 */
+    void syncGearBtn(){
+        h.post(new Runnable(){ public void run(){
+            if(btnGear != null){
+                if(curGears.size() > 1){
+                    btnGear.setVisibility(View.VISIBLE);
+                    boolean music = isMusicPlatform() && !curIsMv;
+                    btnGear.setText((music ? "音质 " : "画质 ") + curGears.size());
+                } else {
+                    btnGear.setVisibility(View.GONE);
+                }
+            }
+        }});
+    }
+
+    /** 该链接是不是「短视频」平台 —— 只有这类才有作品内嵌的 BGM 原曲可提。
+     *
+     *  有 BGM：抖音 / 快手 / TikTok / Instagram / 小红书 / 微视
+     *          （短视频靠配乐起家，作品详情里带一条完整的音乐原曲直链）
+     *  没 BGM：B站 / YouTube / X / 西瓜 / 头条 / 微博 / AcFun / 腾讯视频 …
+     *          （长视频或纯视频，没有「作品用的那首歌」这个字段，
+     *            强行取只会拿到空地址或整段视频音轨，所以只能转 MP3）
+     *  音乐类（网易云等）：本身就是音频，直接转 MP3，不走 BGM 逻辑。 */
+    boolean isShortVideoPlatform(String url){
+        if(url == null || url.length() == 0) return false;
+        String u = url.toLowerCase(java.util.Locale.US);
+        // 抖音（含 v.douyin / iesdouyin / amemv 及 CDN）
+        if(u.contains("douyin.com") || u.contains("iesdouyin.com") || u.contains("amemv.com")
+                || u.contains("douyinvod.com") || u.contains("douyinpic.com")
+                || u.contains("byteicdn.com") || u.contains("zjcdn.com")) return true;
+        // 豆包（doubao.com 分享页：audioUrl 独立音轨）
+        if(u.contains("doubao.com")) return true;
+        // 微信视频号（bgmInfo.bgmUrl 背景音乐）
+        if(u.contains("weixin.qq.com/sph/") || u.contains("channels.weixin.qq.com")) return true;
+        // 快手
+        if(u.contains("kuaishou.com") || u.contains("chenzhongtech.com")
+                || u.contains("kwaicdn.com") || u.contains("gifshow.com")) return true;
+        // TikTok（含 CDN）
+        if(isTikTokUrl(u)) return true;
+        // Instagram
+        if(InsParser.isInsUrl(u)) return true;
+        // 小红书
+        if(XhsParser.isXhsUrl(u)) return true;
+        // 微视
+        if(u.contains("weishi.qq.com") || u.contains("isee.weishi")) return true;
+        return false;
+    }
+
+    /** 下载前是否弹画质选择（默认开） */
+    boolean dlPickGearOn(){
+        try{ return getSharedPreferences(SP, MODE_PRIVATE).getBoolean(KEY_DL_PICK_GEAR, true); }
+        catch(Throwable t){ return true; }
+    }
+
+    void setDlPickGear(boolean on){
+        getSharedPreferences(SP, MODE_PRIVATE).edit().putBoolean(KEY_DL_PICK_GEAR, on).apply();
+    }
+    // ===== 抖音评论开关 =====
+    /** 评论功能是否已开启（默认关，用户必须手动开启） */
+    boolean dyCommentOn(){
+        try{ return getSharedPreferences(SP, MODE_PRIVATE).getBoolean(KEY_DY_COMMENT + "_v2", true); }
+        catch(Throwable t){ return false; }
+    }
+    void setDyCommentOn(boolean on){
+        getSharedPreferences(SP, MODE_PRIVATE).edit().putBoolean(KEY_DY_COMMENT + "_v2", on).apply();
+    }
+    /** 评论每页条数（默认 50，接口上限 50） */
+    int dyCommentCount(){
+        try{
+            int v = getSharedPreferences(SP, MODE_PRIVATE).getInt(KEY_DY_COMMENT_COUNT, 50);
+            if(v <= 0) return 20;
+            return v > 50 ? 50 : v;
+        }catch(Throwable t){ return 50; }
+    }
+    void setDyCommentCount(int v){
+        if(v <= 0) v = 20;
+        if(v > 50) v = 50;
+        getSharedPreferences(SP, MODE_PRIVATE).edit().putInt(KEY_DY_COMMENT_COUNT, v).apply();
+    }
+    /** 设置页副标题 */
+    String dyCommentLabel(){
+        return dyCommentOn()
+            ? "已开启 · 抖音作品可拉评论（每页 " + dyCommentCount() + " 条）"
+            : "已关闭 · 开启后抖音解析结果会多出「评论」按钮";
+    }
+
+    /** 抖音评论设置弹窗：开关 + 每页条数 + 使用须知 */
+    void showDyCommentDialog(){
+        boolean on = dyCommentOn();
+        String msg =
+            "【功能说明】\n"
+            + "开启后，抖音作品解析完成时，操作栏会多出一个「评论」按钮，\n"
+            + "点了就拉这条作品的评论列表（含点赞数、回复、IP 属地、评论内的图片/视频）。\n\n"
+            + "【重要限制 · 必须知道】\n"
+            + "· 评论区评论数量过多时（爆款作品，几十万条那种），接口会抓取超时，\n"
+            + "  这时会返回失败，App 会提示「该作品评论未能获取」。\n"
+            + "  这不是 App 故障，是第三方评论接口的上游限制，评论少的作品都能正常加载。\n"
+            + "· 作品已删除 / 设为私密 / 关闭评论，同样拉不到。\n\n"
+            + "【每页条数】接口上限 50 条，当前：" + dyCommentCount() + " 条。\n"
+            + "拉取会消耗第三方接口额度（该接口免费，但有 QPS 限制）。\n\n"
+            + "当前状态：" + (on ? "已开启" : "已关闭");
+        dypDlg()
+            .setTitle("抖音评论")
+            .setMessage(msg)
+            .setPositiveButton(on ? "关闭功能" : "开启功能",
+                new android.content.DialogInterface.OnClickListener(){
+                    public void onClick(android.content.DialogInterface d, int w){
+                        boolean now = !dyCommentOn();
+                        setDyCommentOn(now);
+                        showHintToast(now ? "抖音评论已开启" : "抖音评论已关闭");
+                        buildSettingsPage();
+                    }
+                })
+            .setNeutralButton("每页条数", new android.content.DialogInterface.OnClickListener(){
+                public void onClick(android.content.DialogInterface d, int w){
+                    showDyCommentCountDialog();
+                }
+            })
+            .setNegativeButton("关闭", null)
+            .create().show();
+    }
+
+    /** 每页条数选择（1~50） */
+    void showDyCommentCountDialog(){
+        final int[] opts = {10, 20, 30, 50};
+        String[] labels = new String[opts.length];
+        int cur = dyCommentCount();
+        int checked = 3;
+        for(int i = 0; i < opts.length; i++){
+            labels[i] = opts[i] + " 条" + (opts[i] == cur ? "（当前）" : "");
+            if(opts[i] == cur) checked = i;
+        }
+        dypDlg()
+            .setTitle("每页评论条数（接口上限 50）")
+            .setSingleChoiceItems(labels, checked, new android.content.DialogInterface.OnClickListener(){
+                public void onClick(android.content.DialogInterface d, int which){
+                    d.dismiss();
+                    setDyCommentCount(opts[which]);
+                    showHintToast("已设为每页 " + opts[which] + " 条");
+                    buildSettingsPage();
+                }
+            })
+            .setNegativeButton("取消", null)
+            .create().show();
+    }
+
+    /** 当前作品是否能拉评论：开关打开 + 是抖音单作品（非主页/合集） */
+    boolean canFetchComment(){
+        if(!dyCommentOn()) return false;
+        String u = curUrl == null ? "" : curUrl;
+        String low = u.toLowerCase();
+        if(!(low.contains("douyin.com") || low.contains("iesdouyin.com")
+                || low.contains("amemv.com"))) return false;
+        // 主页 / 合集没有「单作品 aweme_id」，不提供评论
+        if(low.contains("/user/") || low.contains("/share/user/")
+                || low.contains("/collection/") || low.contains("/mix/")) return false;
+        return true;
+    }
+
+    /** 取当前作品的 aweme_id（优先用解析出的 curId，其次从 URL 抠） */
+    String curCommentAwemeId(){
+        String id = curId == null ? "" : curId.trim();
+        if(id.matches("\\d{15,25}")) return id;
+        String u = curUrl == null ? "" : curUrl;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+            .compile("/(?:video|note|slides)/(\\d{15,25})").matcher(u);
+        if(m.find()) return m.group(1);
+        // 纯数字链接或输入
+        if(u.matches("\\d{15,25}")) return u;
+        return "";
+    }
+
+    /** 「评论」按钮（动态创建，插在 actions 末尾；默认隐藏） */
+    TextView btnComment = null;
+
+    /** 初始化评论按钮：样式与其它操作按钮一致，插到 actions 里 */
+    void setupDyCommentBtn(){
+        if(actions == null) return;
+        if(btnComment != null) return;
+        TextView b = new TextView(this);
+        b.setText("评论");
+        b.setTextSize(13);
+        b.setGravity(android.view.Gravity.CENTER);
+        b.setPadding(0, 0, 0, 0);
+        b.setVisibility(View.GONE);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, dp(44), 1f);
+        b.setLayoutParams(lp);
+        b.setTextColor(UiPrefs.palette(this)[5]);
+        b.setBackground(makeRoundRect(UiPrefs.palette(this)[3], UiPrefs.palette(this)[4], 12));
+        lp.leftMargin = dp(7);
+        b.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){ openDyCommentPage(); }
+        });
+        actions.addView(b);
+        btnComment = b;
+        DypLog.i("DYCMT_BTN_READY");
+    }
+
+    /** 按当前解析结果同步「评论」按钮显隐 */
+    void syncDyCommentBtn(){
+        h.post(new Runnable(){ public void run(){
+            try{
+                if(btnComment == null) setupDyCommentBtn();
+                if(btnComment == null) return;
+                boolean show = canFetchComment() && curCommentAwemeId().length() > 0;
+                btnComment.setVisibility(show ? View.VISIBLE : View.GONE);
+                DypLog.i("DYCMT_BTN show=" + show + " on=" + dyCommentOn()
+                    + " id=" + curCommentAwemeId());
+            }catch(Throwable t){ DypLog.i("DYCMT_BTN_SYNC_ERR " + t); }
+        }});
+    }
+
+    /** 打开评论页：拉第一页并展示 */
+    void openDyCommentPage(){
+        final String awemeId = curCommentAwemeId();
+        if(awemeId.length() == 0){
+            showHintToast("当前作品没有可用的作品 ID");
+            return;
+        }
+        if(!dyCommentOn()){
+            showHintToast("请先在设置里开启「抖音评论」");
+            return;
+        }
+        s("正在获取评论...");
+        new Thread(new Runnable(){ public void run(){
+            final DyCommentParser.Result r =
+                DyCommentParser.resolve(MainActivity.this, awemeId,
+                    dyCommentCount(), 1, "", "");
+            DypLog.i("DYCMT_PAGE ok=" + r.ok + " n=" + r.comments.size()
+                + " total=" + r.total + " more=" + r.hasMore + " err=" + r.err.replace("\n", " | "));
+            h.post(new Runnable(){ public void run(){
+                if(r.ok){
+                    s("完成(评论) " + r.comments.size() + "/" + r.total + " 条");
+                    showDyCommentPage(r, curDesc == null ? "" : curDesc);
+                } else {
+                    s("评论获取失败");
+                    showResultErrorCard("抖音评论", r.err);
+                }
+            }});
+        }}).start();
+    }
+
+    /**
+     * 评论列表页（独立整页，与赞助页同风格）：
+     * 顶部作品信息 + 统计 + 评论列表 + 「加载更多」按 next_cursor 翻页。
+     */
+    void showDyCommentPage(final DyCommentParser.Result first, String title){
+        if(settingsWrap == null) return;
+        switchTab(4);
+        curDark = isDarkMode();
+        // 页面底色：浅色灰底（卡片白底才能凸显边界）、深色深底
+        settingsWrap.setBackgroundColor(curDark ? 0xFF14171E : 0xFFF2F4F7);
+        settingsWrap.setPadding(dp(10), dp(6), dp(10), dp(16));
+        settingsWrap.removeAllViews();
+
+        // ===== 顶部：返回 + 标题 =====
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        head.setPadding(0, dp(4), 0, dp(8));
+
+        TextView back = new TextView(this);
+        back.setText("‹ 返回");
+        back.setTextSize(15);
+        back.setTextColor(curDark ? 0xFF9AA4B2 : 0xFF5A6572);
+        back.setPadding(dp(4), dp(8), dp(14), dp(8));
+        back.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){ buildSettingsPage(); }});
+        head.addView(back);
+
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText("抖音评论");
+        tvTitle.setTextSize(17);
+        tvTitle.getPaint().setFakeBoldText(true);
+        tvTitle.setTextColor(curDark ? 0xFFF2F3F5 : 0xFF1A1A1F);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        tvTitle.setLayoutParams(tlp);
+        head.addView(tvTitle);
+        settingsWrap.addView(head);
+
+        // ===== 作品信息 =====
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        info.setPadding(dp(4), dp(2), dp(4), dp(10));
+
+        TextView tvDesc = new TextView(this);
+        tvDesc.setText(title != null && title.length() > 0 ? title : "（无标题）");
+        tvDesc.setTextSize(14);
+        tvDesc.setTextColor(UiPrefs.palette(MainActivity.this)[5]);
+        tvDesc.setMaxLines(3);
+        tvDesc.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        info.addView(tvDesc);
+
+        TextView tvStat = new TextView(this);
+        tvStat.setText("评论总数 " + first.total + " · 每页 " + dyCommentCount() + " 条");
+        tvStat.setTextSize(12);
+        tvStat.setTextColor(curDark ? 0xFF9AA4B2 : 0xFF6B7280);
+        tvStat.setPadding(0, dp(4), 0, 0);
+        info.addView(tvStat);
+        settingsWrap.addView(info);
+
+        // ===== 评论列表容器 =====
+        final LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        settingsWrap.addView(listBox);
+
+        // 渲染首页
+        renderCommentList(listBox, first.comments);
+        // 后台预取带回复评论的回复首页（点「查看回复」直接命中缓存秒显）
+        try{
+            DyCommentParser.warmReplies(this, first.awemeId, first.comments);
+        }catch(Throwable t){}
+
+        // ===== 加载更多 =====
+        final String awemeId = first.awemeId.length() > 0 ? first.awemeId : curCommentAwemeId();
+        final String[] cursor = new String[]{ first.nextCursor };
+        final boolean[] hasMore = new boolean[]{ first.hasMore };
+        final int[] loaded = new int[]{ first.comments.size() };
+        final int[] total = new int[]{ (int) first.total };
+
+        final TextView btnMore = new TextView(this);
+        btnMore.setTextSize(14);
+        btnMore.setGravity(android.view.Gravity.CENTER);
+        btnMore.setPadding(0, dp(14), 0, dp(14));
+        btnMore.setTextColor(0xFFFFFFFF);
+        btnMore.setBackgroundResource(R.drawable.pl_btn);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(46));
+        mlp.topMargin = dp(14);
+        btnMore.setLayoutParams(mlp);
+        btnMore.setText(hasMore[0]
+                ? ("加载更多（已 " + loaded[0] + "/" + total[0] + "）")
+                : ("已全部加载（共 " + loaded[0] + " 条）"));
+        if(!hasMore[0]){
+            btnMore.setBackground(makeRoundRect(0x1A6B7280, 0, 10));
+            btnMore.setTextColor(curDark ? 0xFF9AA4B2 : 0xFF6B7280);
+            btnMore.setEnabled(false);
+        }
+        btnMore.setOnClickListener(new View.OnClickListener(){
+            public void onClick(final View v){
+                if(!hasMore[0]) return;
+                v.setEnabled(false);
+                btnMore.setText("加载中...");
+                s("正在加载更多评论...");
+                new Thread(new Runnable(){ public void run(){
+                    final DyCommentParser.Result r = DyCommentParser.resolve(
+                        MainActivity.this, awemeId, dyCommentCount(), 1,
+                        cursor[0], "");
+                    DypLog.i("DYCMT_MORE ok=" + r.ok + " n=" + r.comments.size()
+                        + " more=" + r.hasMore + " next=" + r.nextCursor
+                        + " err=" + r.err.replace("\n", " | "));
+                    h.post(new Runnable(){ public void run(){
+                        if(r.ok && r.comments.size() > 0){
+                            loaded[0] += r.comments.size();
+                            if(r.total > total[0]) total[0] = (int) r.total;
+                            cursor[0] = r.nextCursor;
+                            hasMore[0] = r.hasMore && r.nextCursor.length() > 0
+                                    && !"0".equals(r.nextCursor);
+                            renderCommentList(listBox, r.comments);
+                            if(hasMore[0]){
+                                btnMore.setEnabled(true);
+                                btnMore.setText("加载更多（已 " + loaded[0] + "/" + total[0] + "）");
+                            } else {
+                                btnMore.setText("已全部加载（共 " + loaded[0] + " 条）");
+                                btnMore.setBackground(makeRoundRect(0x1A6B7280, 0, 10));
+                                btnMore.setTextColor(curDark ? 0xFF9AA4B2 : 0xFF6B7280);
+                            }
+                            s("已加载 " + loaded[0] + "/" + total[0] + " 条");
+                        } else {
+                            btnMore.setEnabled(true);
+                            btnMore.setText("加载更多（点此重试）");
+                            s("加载更多失败");
+                            if(r.err.length() > 0) showHintToast(r.err);
+                        }
+                    }});
+                }}).start();
+            }
+        });
+        settingsWrap.addView(btnMore);
+
+        // ===== 底部提示 =====
+        TextView foot = new TextView(this);
+        foot.setText("提示：评论区评论数量过多时，接口会抓取超时导致无法加载；"
+            + "换评论量少的作品即可正常查看。");
+        foot.setTextSize(11);
+        foot.setTextColor(curDark ? 0xFF7C8595 : 0xFF9AA0AC);
+        foot.setPadding(dp(4), dp(16), dp(4), dp(24));
+        settingsWrap.addView(foot);
+
+        // 滚到顶部
+        try{
+            android.view.ViewParent vp = settingsWrap.getParent();
+            if(vp instanceof android.widget.ScrollView) ((android.widget.ScrollView) vp).scrollTo(0, 0);
+        }catch(Throwable t){}
+    }
+
+    /** 复制文本到剪贴板 + Toast 提示 */
+    void copyStr(String text, String label){
+        if(text == null || text.length() == 0) return;
+        try{
+            android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                    getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("dyp", text));
+            showHintToast("已复制" + (label == null || label.length() == 0 ? "" : "：" + label));
+        }catch(Throwable t){
+            showHintToast("复制失败");
+        }
+    }
+
+    /**
+     * 保存评论图片/表情包到本地：走下载队列，落到「抖音/图片」目录。
+     * URL 里带 x-signature（签名有有效期），下载必须在有效期内完成。
+     */
+    void saveCommentImage(String url, String nameBase){
+        if(url == null || url.length() == 0){ showHintToast("无图片地址"); return; }
+        if(!ensureStoragePerm()){
+            showHintToast("需要存储权限才能保存图片");
+            return;
+        }
+        String safe = nameBase == null ? "" : nameBase.replaceAll("[\\\\/:*?\"<>|\\s]+", "_");
+        if(safe.length() > 60) safe = safe.substring(0, 60);
+        // 扩展名按 URL 判断：heif 后缀的 sticker 下载后按 webp 存（系统相册兼容性更好）
+        String ext = "jpg";
+        String low = url.toLowerCase();
+        if(low.contains("sticker_heif") || low.contains(".heif")) ext = "webp";
+        else if(low.contains(".png")) ext = "png";
+        else if(low.contains(".webp")) ext = "webp";
+        // 表情包动图（animate_url）可能是 GIF
+        if(low.contains("animate") || low.contains(".gif")) ext = "gif";
+        enqueueDownloadPlat(url, safe, ext, "图片", "", "抖音");
+        s("已加入下载队列：" + safe);
+        showHintToast("保存任务已加入队列（抖音/图片）");
+    }
+
+    /**
+     * 抖音评论表情友好化：接口只给 [名称] 纯文本占位符，不给表情图 URL。
+     * 这里把常见表情换成 emoji 近似（能看懂的图形），未收录的去掉方括号保留名称。
+     * 说明：抖音官方未公开「表情名 → 图片」映射表，所以无法还原原图。
+     */
+    static String friendlyEmoji(String text){
+        if(text == null || text.length() == 0) return "";
+        if(text.indexOf('[') < 0) return text;
+        String s = text;
+        // 常见抖音表情 → emoji 近似（按名称匹配）
+        String[][] map = {
+            {"呆无辜", "🥺"}, {"黑脸", "🌚"}, {"看", "👀"}, {"赞", "👍"},
+            {"鼓掌", "👏"}, {"笑哭", "😂"}, {"捂脸", "🤦"}, {"比心", "🫶"},
+            {"心", "❤️"}, {"爱慕", "😍"}, {"害羞", "😳"}, {"微笑", "🙂"},
+            {"大笑", "😄"}, {"调皮", "😜"}, {"灵机一动", "💡"}, {"奸笑", "😏"},
+            {"抠鼻", "🤧"}, {"无奈", "😑"}, {"泪奔", "😭"}, {"大哭", "😭"},
+            {"思考", "🤔"}, {"晕", "😵"}, {"吐", "🤮"}, {"震惊", "😱"},
+            {"可爱", "🥰"}, {"OK", "👌"}, {"不行", "🙅"}, {"去", "👋"},
+            {"握手", "🤝"}, {"抱拳", "🙏"}, {"加油", "💪"}, {"强壮", "💪"},
+            {"送心", "💝"}, {"玫瑰", "🌹"}, {"蛋糕", "🎂"}, {"啤酒", "🍺"},
+            {"咖啡", "☕"}, {"发怒", "😠"}, {"抓狂", "😫"}, {"翻白眼", "🙄"},
+            {"耶", "✌️"}, {"拳头", "👊"}, {"撇嘴", "😒"}, {"委屈", "🥹"},
+            {"睡", "😴"}, {"酷", "😎"}, {"天使", "😇"}, {"魔鬼", "😈"},
+            {"惊吓", "😨"}, {"疑问", "❓"}, {"加一", "➕"}, {"庆祝", "🎉"},
+            {"心碎", "💔"}, {"白眼", "🙄"}, {"呲牙", "😁"}, {"舔屏", "😋"},
+            {"爱意", "😘"}, {"装傻", "😐"}, {"得意", "😎"}, {"惊呆", "😲"}
+        };
+        // 先做整词替换（按名称长度降序，避免「心」抢了「心碎」）
+        java.util.Arrays.sort(map, new java.util.Comparator<String[]>(){
+            public int compare(String[] a, String[] b){ return b[0].length() - a[0].length(); }
+        });
+        for(String[] kv : map){
+            s = s.replace("[" + kv[0] + "]", kv[1]);
+        }
+        // 剩余未收录的 [xxx]：去方括号，保留名称（避免裸露的方括号）
+        s = s.replaceAll("\\[([^\\[\\]]{1,8})\\]", "$1");
+        return s;
+    }
+
+    // 渲染一批评论卡片到容器
+    void renderCommentList(LinearLayout box, List<DyCommentParser.Comment> list){
+        if(box == null || list == null) return;
+        for(int i = 0; i < list.size(); i++){
+            DyCommentParser.Comment c = list.get(i);
+            if(c == null) continue;
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(12), dp(10), dp(12), dp(12));
+            // 实体背景色：浅色白底、深色深灰底（之前 0x0F000000 近乎全透明，
+            // 视觉上卡片边界消失，文字看起来叠在一起）
+            card.setBackground(makeRoundRect(
+                curDark ? 0xFF232833 : 0xFFFFFFFF, 0, 12));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            clp.bottomMargin = dp(12);
+            card.setLayoutParams(clp);
+
+            // 昵称 + 赞数 + 右侧「保存图片」
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            TextView nick = new TextView(this);
+            nick.setText(c.nickname.length() > 0 ? c.nickname : "匿名");
+            nick.setTextSize(13);
+            nick.getPaint().setFakeBoldText(true);
+            nick.setTextColor(curDark ? 0xFF8FB4FF : 0xFF2F6FE4);
+            nick.setSingleLine(true);
+            nick.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            nick.setLayoutParams(nlp);
+            row.addView(nick);
+            if(c.diggCount > 0){
+                TextView like = new TextView(this);
+                like.setText("♥ " + c.diggCount);
+                like.setTextSize(11);
+                like.setTextColor(curDark ? 0xFF9AA4B2 : 0xFF9AA0AC);
+                like.setPadding(0, 0, dp(10), 0);
+                row.addView(like);
+            }
+            // 右侧「保存图片」：卡片内有图/表情包时显示（优先保存表情包动图，其次第一张评论图）
+            boolean hasImg = c.stickerUrl.length() > 0 || c.images.size() > 0;
+            if(hasImg){
+                final String saveUrl = c.stickerUrl.length() > 0 ? c.stickerUrl : c.images.get(0);
+                final String saveName = (c.stickerUrl.length() > 0 ? "表情包_" : "评论图_")
+                    + (c.cid.length() > 0 ? c.cid : String.valueOf(System.currentTimeMillis()));
+                TextView btnSave = new TextView(this);
+                btnSave.setText("保存图片");
+                btnSave.setTextSize(11);
+                btnSave.setTextColor(0xFFFFFFFF);
+                btnSave.setBackgroundResource(R.drawable.pl_btn);
+                btnSave.setPadding(dp(10), dp(4), dp(10), dp(4));
+                btnSave.setOnClickListener(new View.OnClickListener(){
+                    public void onClick(View v){
+                        saveCommentImage(saveUrl, saveName);
+                    }
+                });
+                row.addView(btnSave);
+            }
+            card.addView(row);
+
+            // 评论正文（表情友好化：emojiMap 有 URL 的 [名称] 显示为 [🙂名称] 标记，
+            // 真表情图渲染走下方 emojiRow；未收录的保留文字）
+            TextView text = new TextView(this);
+            text.setText(friendlyEmoji(c.text));
+            text.setTextSize(14);
+            text.setTextColor(UiPrefs.palette(MainActivity.this)[5]);
+            text.setPadding(0, dp(5), 0, 0);
+            card.addView(text);
+
+            // 表情图行：emojiMap 里的 [名称] → 真图（本地直连通道才有 URL）
+            if(c.emojiMap.size() > 0){
+                LinearLayout emojiRow = new LinearLayout(this);
+                emojiRow.setOrientation(LinearLayout.HORIZONTAL);
+                emojiRow.setPadding(0, dp(6), 0, 0);
+                for(final java.util.Map.Entry<String, String> e : c.emojiMap.entrySet()){
+                    LinearLayout eBox = new LinearLayout(this);
+                    eBox.setOrientation(LinearLayout.VERTICAL);
+                    eBox.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+                    LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                            dp(52), LinearLayout.LayoutParams.WRAP_CONTENT);
+                    elp.rightMargin = dp(8);
+                    eBox.setLayoutParams(elp);
+                    ImageView eiv = new ImageView(this);
+                    int esz = dp(40);
+                    LinearLayout.LayoutParams eilp = new LinearLayout.LayoutParams(esz, esz);
+                    eiv.setLayoutParams(eilp);
+                    eiv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    eiv.setBackgroundColor(curDark ? 0xFF2A2E38 : 0xFFEFF1F5);
+                    loadImage(e.getValue(), eiv);
+                    eBox.addView(eiv);
+                    TextView ename = new TextView(this);
+                    ename.setText(e.getKey().replace("[", "").replace("]", ""));
+                    ename.setTextSize(9);
+                    ename.setTextColor(curDark ? 0xFF9AA4B2 : 0xFF6B7280);
+                    ename.setGravity(android.view.Gravity.CENTER);
+                    ename.setSingleLine(true);
+                    eBox.addView(ename);
+                    // 点击看表情大图；长按保存到本地
+                    eiv.setOnClickListener(new View.OnClickListener(){
+                        public void onClick(View v){ showImageFull(e.getValue()); }
+                    });
+                    eiv.setOnLongClickListener(new View.OnLongClickListener(){
+                        public boolean onLongClick(View v){
+                            saveCommentImage(e.getValue(), "表情_" + e.getKey().replace("[", "").replace("]", ""));
+                            return true;
+                        }
+                    });
+                    emojiRow.addView(eBox);
+                }
+                card.addView(emojiRow);
+            }
+            // ===== 用户发的表情包（sticker）：大图显示，点击看原图，长按复制直链 =====
+            if(c.stickerUrl.length() > 0){
+                ImageView siv = new ImageView(this);
+                siv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                siv.setBackgroundColor(curDark ? 0xFF2A2E38 : 0xFFEFF1F5);
+                // 按 sticker 原始宽高比给高度（接口给了 width/height），限高 160dp
+                int w = c.stickerW > 0 ? c.stickerW : 320;
+                int hgt = c.stickerH > 0 ? c.stickerH : 360;
+                int dispW = dp(140);
+                int dispH = (int) ((long) dispW * hgt / w);
+                if(dispH > dp(180)) dispH = dp(180);
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dispW, dispH);
+                slp.topMargin = dp(7);
+                siv.setLayoutParams(slp);
+                final String surl = c.stickerUrl;
+                siv.setOnClickListener(new View.OnClickListener(){
+                    public void onClick(View v){ showImageFull(surl); }
+                });
+                siv.setOnLongClickListener(new View.OnLongClickListener(){
+                    public boolean onLongClick(View v){
+                        saveCommentImage(surl, "表情包_" + (c.cid.length() > 0 ? c.cid : String.valueOf(System.currentTimeMillis())));
+                        return true;
+                    }
+                });
+                loadImage(c.stickerUrl, siv);
+                card.addView(siv);
+            }
+
+            // 元信息：回复数 · IP 属地
+            StringBuilder meta = new StringBuilder();
+            if(c.replyTotal > 0) meta.append("回复 ").append(c.replyTotal);
+            if(c.ipLabel.length() > 0){
+                if(meta.length() > 0) meta.append(" · ");
+                meta.append(c.ipLabel);
+            }
+            if(meta.length() > 0){
+                TextView mt = new TextView(this);
+                mt.setText(meta.toString());
+                mt.setTextSize(11);
+                mt.setTextColor(curDark ? 0xFF7C8595 : 0xFF9AA0AC);
+                mt.setPadding(0, dp(4), 0, 0);
+                card.addView(mt);
+            }
+
+            // 评论内图片：真加载缩略图（点图看大图，长按保存到本地）
+            if(c.images.size() > 0){
+                LinearLayout imgRow = new LinearLayout(this);
+                imgRow.setOrientation(LinearLayout.HORIZONTAL);
+                imgRow.setPadding(0, dp(7), 0, 0);
+                for(int k = 0; k < c.images.size() && k < 3; k++){
+                    final String u = c.images.get(k);
+                    ImageView civ = new ImageView(this);
+                    int sz = dp(84);
+                    LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(sz, sz);
+                    ilp.rightMargin = dp(7);
+                    civ.setLayoutParams(ilp);
+                    civ.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    civ.setBackgroundColor(curDark ? 0xFF2A2E38 : 0xFFEFF1F5);
+                    // 点击看大图
+                    civ.setOnClickListener(new View.OnClickListener(){
+                        public void onClick(View v){ showImageFull(u); }});
+                    // 长按保存到本地
+                    civ.setOnLongClickListener(new View.OnLongClickListener(){
+                        public boolean onLongClick(View v){
+                            saveCommentImage(u, "评论图_" + (c.cid.length() > 0 ? c.cid : String.valueOf(System.currentTimeMillis())));
+                            return true;
+                        }
+                    });
+                    loadImage(u, civ);
+                    imgRow.addView(civ);
+                }
+                card.addView(imgRow);
+                if(c.images.size() > 3){
+                    TextView more = new TextView(this);
+                    more.setText("共 " + c.images.size() + " 张图（长按图片保存到本地）");
+                    more.setTextSize(11);
+                    more.setTextColor(curDark ? 0xFF7C8595 : 0xFF9AA0AC);
+                    more.setPadding(0, dp(4), 0, 0);
+                    card.addView(more);
+                }
+            }
+            // 评论内视频：给可复制的直链
+            for(int k = 0; k < c.videos.size(); k++){
+                final String u = c.videos.get(k);
+                TextView tv = new TextView(this);
+                tv.setText("▶ 评论视频 " + (k + 1) + "（点击复制直链）");
+                tv.setTextSize(12);
+                tv.setTextColor(curDark ? 0xFF6FA8FF : 0xFF2F6FE4);
+                tv.setPadding(0, dp(5), 0, 0);
+                tv.setOnClickListener(new View.OnClickListener(){
+                    public void onClick(View v){ copyStr(u, "视频直链"); }});
+                card.addView(tv);
+            }
+
+            // 子回复（完整 replies 优先，否则 reply_preview）
+            List<DyCommentParser.Comment> sub =
+                    c.replies.size() > 0 ? c.replies : c.replyPreview;
+            for(int k = 0; k < sub.size() && k < 6; k++){
+                DyCommentParser.Comment rc = sub.get(k);
+                if(rc == null) continue;
+                if(rc.text.length() == 0 && rc.stickerUrl.length() == 0
+                        && rc.images.size() == 0 && rc.emojiMap.size() == 0) continue;
+                TextView rt = new TextView(this);
+                String rtext = rc.text.length() > 0 ? friendlyEmoji(rc.text) : "［表情/图片］";
+                rt.setText("↳ " + rc.nickname + "：" + rtext);
+                rt.setTextSize(12);
+                rt.setTextColor(curDark ? 0xFFB8BEC9 : 0xFF5A6572);
+                rt.setPadding(dp(8), dp(4), 0, 0);
+                // 回复也可复制（短按友好版 / 长按原文）
+                final String rFriendly = rtext;
+                final String rRaw = rc.text;
+                rt.setOnClickListener(new View.OnClickListener(){
+                    public void onClick(View v){ copyStr(rFriendly, "回复内容"); }});
+                rt.setOnLongClickListener(new View.OnLongClickListener(){
+                    public boolean onLongClick(View v){
+                        copyStr(rRaw.length() > 0 ? rRaw : rFriendly, "回复原文");
+                        return true;
+                    }});
+                card.addView(rt);
+            }
+            // ===== 回复区：内嵌子回复直接渲染；为空且有回复数时给「查看回复」按钮 =====
+            List<DyCommentParser.Comment> subForBox =
+                    c.replies.size() > 0 ? c.replies : c.replyPreview;
+            final LinearLayout replyBox = new LinearLayout(this);
+            replyBox.setOrientation(LinearLayout.VERTICAL);
+            replyBox.setPadding(dp(6), 0, 0, 0);
+            replyBox.setVisibility(View.GONE);   // 默认收起
+            if(subForBox.size() > 0){
+                renderReplyList(replyBox, subForBox, curCommentAwemeId());
+            }
+            if(subForBox.size() > 0 || c.replyTotal > 0){
+                final boolean[] expanded = new boolean[]{ false };
+                final TextView btnReplies = new TextView(this);
+                btnReplies.setText(subForBox.size() > 0
+                    ? ("▼ 查看回复（" + (c.replyTotal > 0 ? c.replyTotal : subForBox.size()) + " 条）")
+                    : ("▼ 查看回复（" + c.replyTotal + " 条）"));
+                btnReplies.setTextSize(12);
+                btnReplies.setTextColor(curDark ? 0xFF6FA8FF : 0xFF2F6FE4);
+                btnReplies.setPadding(dp(4), dp(8), dp(4), dp(4));
+                btnReplies.setOnClickListener(new View.OnClickListener(){
+                    public void onClick(View v){
+                        expanded[0] = !expanded[0];
+                        replyBox.setVisibility(expanded[0] ? View.VISIBLE : View.GONE);
+                        btnReplies.setText((expanded[0] ? "▲ 收起回复" : "▼ 查看回复")
+                            + (c.replyTotal > 0 ? "（" + c.replyTotal + " 条）" : ""));
+                        // 首次展开且没有内嵌回复时，从 reply 端点拉取
+                        if(expanded[0] && subForBox.size() == 0 && replyBox.getChildCount() == 0){
+                            final TextView loading = new TextView(MainActivity.this);
+                            loading.setText("　正在加载回复...");
+                            loading.setTextSize(12);
+                            loading.setTextColor(curDark ? 0xFF9AA4B2 : 0xFF6B7280);
+                            loading.setPadding(dp(4), dp(6), 0, dp(4));
+                            replyBox.addView(loading);
+                            final String aid2 = curCommentAwemeId();
+                            new Thread(new Runnable(){ public void run(){
+                                final DyCommentParser.ReplyResult rr =
+                                    DyCommentParser.fetchReplies(MainActivity.this,
+                                        aid2, c.cid, dyCommentCount(), "");
+                                Log.i(TAG, "DYRPL_UI ok=" + rr.ok + " n=" + rr.replies.size()
+                                    + " more=" + rr.hasMore + " err=" + rr.err.replace("\n", " | "));
+                                h.post(new Runnable(){ public void run(){
+                                    // loading 是 replyBox 第一个子项，先移除
+                                    if(replyBox.getChildCount() > 0) replyBox.removeViewAt(0);
+                                    if(rr.ok && rr.replies.size() > 0){
+                                        renderReplyList(replyBox, rr.replies, aid2);
+                                        if(rr.hasMore){
+                                            final String[] rcursor = new String[]{ rr.nextCursor };
+                                            final TextView btnMoreReply = new TextView(MainActivity.this);
+                                            btnMoreReply.setText("加载更多回复");
+                                            btnMoreReply.setTextSize(12);
+                                            btnMoreReply.setTextColor(curDark ? 0xFF6FA8FF : 0xFF2F6FE4);
+                                            btnMoreReply.setPadding(dp(4), dp(8), dp(4), dp(8));
+                                            btnMoreReply.setGravity(android.view.Gravity.CENTER);
+                                            btnMoreReply.setOnClickListener(new View.OnClickListener(){
+                                                public void onClick(View v2){
+                                                    v2.setEnabled(false);
+                                                    btnMoreReply.setText("加载中...");
+                                                    new Thread(new Runnable(){ public void run(){
+                                                        final DyCommentParser.ReplyResult rr2 =
+                                                            DyCommentParser.fetchReplies(MainActivity.this,
+                                                                aid2, c.cid, dyCommentCount(), rcursor[0]);
+                                                        Log.i(TAG, "DYRPL_MORE ok=" + rr2.ok
+                                                            + " n=" + rr2.replies.size()
+                                                            + " more=" + rr2.hasMore);
+                                                        h.post(new Runnable(){ public void run(){
+                                                            if(rr2.ok && rr2.replies.size() > 0){
+                                                                renderReplyList(replyBox, rr2.replies, aid2);
+                                                                rcursor[0] = rr2.nextCursor;
+                                                                if(rr2.hasMore){
+                                                                    v2.setEnabled(true);
+                                                                    btnMoreReply.setText("加载更多回复");
+                                                                } else {
+                                                                    replyBox.removeView(btnMoreReply);
+                                                                }
+                                                            } else {
+                                                                v2.setEnabled(true);
+                                                                btnMoreReply.setText("加载失败，点此重试");
+                                                            }
+                                                        }});
+                                                    }}).start();
+                                                }
+                                            });
+                                            replyBox.addView(btnMoreReply);
+                                        }
+                                    } else {
+                                        TextView errv = new TextView(MainActivity.this);
+                                        errv.setText("　回复加载失败：" + rr.err.replace("\n", " "));
+                                        errv.setTextSize(11);
+                                        errv.setTextColor(0xFFD93B3B);
+                                        errv.setPadding(dp(4), dp(6), 0, dp(4));
+                                        replyBox.addView(errv);
+                                    }
+                                }});
+                            }}).start();
+                        }
+                    }
+                });
+                card.addView(btnReplies);
+            }
+            card.addView(replyBox);
+            // 底部操作行：复制评论（原文含表情占位符，长按保留原文复制）
+            LinearLayout opRow = new LinearLayout(this);
+            opRow.setOrientation(LinearLayout.HORIZONTAL);
+            opRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            opRow.setPadding(0, dp(8), 0, 0);
+            TextView btnCopy = new TextView(this);
+            btnCopy.setText("⧉ 复制评论");
+            btnCopy.setTextSize(11);
+            btnCopy.setTextColor(curDark ? 0xFF6FA8FF : 0xFF2F6FE4);
+            btnCopy.setPadding(dp(10), dp(5), dp(10), dp(5));
+            btnCopy.setBackground(makeRoundRect(
+                curDark ? 0x1A6FA8FF : 0x142F6FE4, 0, 8));
+            // 短按复制「友好显示版」（表情已转 emoji），长按复制原文（含 [名称] 占位符）
+            final String friendly = friendlyEmoji(c.text);
+            final String rawText = c.text;
+            btnCopy.setOnClickListener(new View.OnClickListener(){
+                public void onClick(View v){ copyStr(friendly, "评论内容"); }
+            });
+            btnCopy.setOnLongClickListener(new View.OnLongClickListener(){
+                public boolean onLongClick(View v){
+                    copyStr(rawText, "评论原文");
+                    return true;
+                }
+            });
+            opRow.addView(btnCopy);
+            // 有图时补一个「复制直链」快捷键（不用长按图片）
+            if(hasImg){
+                final String u2 = c.stickerUrl.length() > 0 ? c.stickerUrl : c.images.get(0);
+                TextView btnCopyUrl = new TextView(this);
+                btnCopyUrl.setText("⧉ 复制直链");
+                btnCopyUrl.setTextSize(11);
+                btnCopyUrl.setTextColor(curDark ? 0xFF9AA4B2 : 0xFF6B7280);
+                btnCopyUrl.setPadding(dp(10), dp(5), dp(10), dp(5));
+                btnCopyUrl.setOnClickListener(new View.OnClickListener(){
+                    public void onClick(View v){ copyStr(u2, "图片直链"); }
+                });
+                LinearLayout.LayoutParams clp2 = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+                clp2.leftMargin = dp(8);
+                btnCopyUrl.setLayoutParams(clp2);
+                opRow.addView(btnCopyUrl);
+            }
+            LinearLayout.LayoutParams orlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            orlp.topMargin = dp(8);
+            opRow.setLayoutParams(orlp);
+            card.addView(opRow);
+            box.addView(card);
+        }
+    }
+    /**
+     * 渲染一批子回复到容器（每条一个轻量卡片）：
+     * 表情包 sticker 大图 / 表情图 emojiRow / 配图缩略图均可点击看大图、
+     * 长按保存到本地；回复文本短按复制友好版、长按复制原文；直链一键复制。
+     */
+    void renderReplyList(LinearLayout box, List<DyCommentParser.Comment> list, String aid){
+        if(box == null || list == null) return;
+        for(int i = 0; i < list.size(); i++){
+            final DyCommentParser.Comment rc = list.get(i);
+            if(rc == null) continue;
+            LinearLayout rcard = new LinearLayout(this);
+            rcard.setOrientation(LinearLayout.VERTICAL);
+            rcard.setPadding(dp(10), dp(8), dp(10), dp(10));
+            rcard.setBackground(makeRoundRect(
+                curDark ? 0xFF1E222B : 0xFFF7F8FA, 0, 10));
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            rlp.bottomMargin = dp(8);
+            rcard.setLayoutParams(rlp);
+
+            // 昵称 + 赞数 + 回复属地
+            LinearLayout rrow = new LinearLayout(this);
+            rrow.setOrientation(LinearLayout.HORIZONTAL);
+            rrow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            TextView rnick = new TextView(this);
+            rnick.setText(rc.nickname.length() > 0 ? rc.nickname : "匿名");
+            rnick.setTextSize(12);
+            rnick.getPaint().setFakeBoldText(true);
+            rnick.setTextColor(curDark ? 0xFF8FB4FF : 0xFF2F6FE4);
+            rnick.setSingleLine(true);
+            rnick.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams rnlp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            rnick.setLayoutParams(rnlp);
+            rrow.addView(rnick);
+            if(rc.diggCount > 0){
+                TextView rlike = new TextView(this);
+                rlike.setText("♥ " + rc.diggCount);
+                rlike.setTextSize(10);
+                rlike.setTextColor(curDark ? 0xFF9AA4B2 : 0xFF9AA0AC);
+                rlike.setPadding(0, 0, dp(8), 0);
+                rrow.addView(rlike);
+            }
+            if(rc.ipLabel.length() > 0){
+                TextView rip = new TextView(this);
+                rip.setText(rc.ipLabel);
+                rip.setTextSize(10);
+                rip.setTextColor(curDark ? 0xFF7C8595 : 0xFF9AA0AC);
+                rrow.addView(rip);
+            }
+            rcard.addView(rrow);
+
+            // 回复正文（纯表情包回复显示占位文案）
+            if(rc.text.length() > 0){
+                TextView rtext = new TextView(this);
+                rtext.setText(friendlyEmoji(rc.text));
+                rtext.setTextSize(13);
+                rtext.setTextColor(UiPrefs.palette(MainActivity.this)[5]);
+                rtext.setPadding(0, dp(4), 0, 0);
+                // 短按复制友好版，长按复制原文（含 [名称] 占位符）
+                final String fText = friendlyEmoji(rc.text);
+                final String rRaw = rc.text;
+                rtext.setOnClickListener(new View.OnClickListener(){
+                    public void onClick(View v){ copyStr(fText, "回复内容"); }});
+                rtext.setOnLongClickListener(new View.OnLongClickListener(){
+                    public boolean onLongClick(View v){
+                        copyStr(rRaw, "回复原文");
+                        return true;
+                    }});
+                rcard.addView(rtext);
+            } else if(rc.stickerUrl.length() > 0){
+                TextView ph = new TextView(this);
+                ph.setText("［表情包］");
+                ph.setTextSize(12);
+                ph.setTextColor(curDark ? 0xFF7C8595 : 0xFF9AA0AC);
+                ph.setPadding(0, dp(4), 0, 0);
+                rcard.addView(ph);
+            }
+
+            // 表情图行（回复内嵌 [名称] 表情，本地直连才有 URL）
+            if(rc.emojiMap.size() > 0){
+                LinearLayout erow = new LinearLayout(this);
+                erow.setOrientation(LinearLayout.HORIZONTAL);
+                erow.setPadding(0, dp(5), 0, 0);
+                for(final java.util.Map.Entry<String, String> e : rc.emojiMap.entrySet()){
+                    LinearLayout eBox = new LinearLayout(this);
+                    eBox.setOrientation(LinearLayout.VERTICAL);
+                    eBox.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+                    LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                            dp(46), LinearLayout.LayoutParams.WRAP_CONTENT);
+                    elp.rightMargin = dp(6);
+                    eBox.setLayoutParams(elp);
+                    ImageView eiv = new ImageView(this);
+                    int esz = dp(34);
+                    LinearLayout.LayoutParams eilp = new LinearLayout.LayoutParams(esz, esz);
+                    eiv.setLayoutParams(eilp);
+                    eiv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    eiv.setBackgroundColor(curDark ? 0xFF2A2E38 : 0xFFEFF1F5);
+                    loadImage(e.getValue(), eiv);
+                    // 点看大图 / 长按保存
+                    eiv.setOnClickListener(new View.OnClickListener(){
+                        public void onClick(View v){ showImageFull(e.getValue()); }});
+                    eiv.setOnLongClickListener(new View.OnLongClickListener(){
+                        public boolean onLongClick(View v){
+                            saveCommentImage(e.getValue(),
+                                "回复表情_" + e.getKey().replace("[", "").replace("]", ""));
+                            return true;
+                        }});
+                    eBox.addView(eiv);
+                    TextView ename = new TextView(this);
+                    ename.setText(e.getKey().replace("[", "").replace("]", ""));
+                    ename.setTextSize(8);
+                    ename.setTextColor(curDark ? 0xFF9AA4B2 : 0xFF6B7280);
+                    ename.setGravity(android.view.Gravity.CENTER);
+                    ename.setSingleLine(true);
+                    eBox.addView(ename);
+                    erow.addView(eBox);
+                }
+                rcard.addView(erow);
+            }
+
+            // 用户发的表情包 sticker：大图显示，点看原图 / 长按保存 / 双通道下载
+            if(rc.stickerUrl.length() > 0){
+                ImageView siv = new ImageView(this);
+                siv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                siv.setBackgroundColor(curDark ? 0xFF2A2E38 : 0xFFEFF1F5);
+                int w = rc.stickerW > 0 ? rc.stickerW : 320;
+                int hgt = rc.stickerH > 0 ? rc.stickerH : 360;
+                int dispW = dp(120);
+                int dispH = (int) ((long) dispW * hgt / w);
+                if(dispH > dp(160)) dispH = dp(160);
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dispW, dispH);
+                slp.topMargin = dp(5);
+                siv.setLayoutParams(slp);
+                final String surl = rc.stickerUrl;
+                siv.setOnClickListener(new View.OnClickListener(){
+                    public void onClick(View v){ showImageFull(surl); }});
+                siv.setOnLongClickListener(new View.OnLongClickListener(){
+                    public boolean onLongClick(View v){
+                        saveCommentImage(surl, "回复表情包_"
+                            + (rc.cid.length() > 0 ? rc.cid : String.valueOf(System.currentTimeMillis())));
+                        return true;
+                    }});
+                loadImage(surl, siv);
+                rcard.addView(siv);
+            }
+
+            // 回复配图：缩略图行（最多 3 张），点看大图 / 长按保存
+            if(rc.images.size() > 0){
+                LinearLayout irow = new LinearLayout(this);
+                irow.setOrientation(LinearLayout.HORIZONTAL);
+                irow.setPadding(0, dp(5), 0, 0);
+                for(int k = 0; k < rc.images.size() && k < 3; k++){
+                    final String u = rc.images.get(k);
+                    ImageView civ = new ImageView(this);
+                    int sz = dp(72);
+                    LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(sz, sz);
+                    ilp.rightMargin = dp(6);
+                    civ.setLayoutParams(ilp);
+                    civ.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    civ.setBackgroundColor(curDark ? 0xFF2A2E38 : 0xFFEFF1F5);
+                    civ.setOnClickListener(new View.OnClickListener(){
+                        public void onClick(View v){ showImageFull(u); }});
+                    civ.setOnLongClickListener(new View.OnLongClickListener(){
+                        public boolean onLongClick(View v){
+                            saveCommentImage(u, "回复图_"
+                                + (rc.cid.length() > 0 ? rc.cid : String.valueOf(System.currentTimeMillis())));
+                            return true;
+                        }});
+                    loadImage(u, civ);
+                    irow.addView(civ);
+                }
+                rcard.addView(irow);
+            }
+
+            // 底部操作行：复制回复 + 复制直链（有媒体时）
+            LinearLayout ropRow = new LinearLayout(this);
+            ropRow.setOrientation(LinearLayout.HORIZONTAL);
+            ropRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            ropRow.setPadding(0, dp(6), 0, 0);
+            TextView rbtnCopy = new TextView(this);
+            rbtnCopy.setText("⧉ 复制回复");
+            rbtnCopy.setTextSize(10);
+            rbtnCopy.setTextColor(curDark ? 0xFF6FA8FF : 0xFF2F6FE4);
+            rbtnCopy.setPadding(dp(8), dp(4), dp(8), dp(4));
+            rbtnCopy.setBackground(makeRoundRect(
+                curDark ? 0x1A6FA8FF : 0x142F6FE4, 0, 8));
+            final String rfText = rc.text.length() > 0 ? friendlyEmoji(rc.text)
+                    : "［表情包/图片回复］" + (rc.stickerUrl.length() > 0 ? rc.stickerUrl : "");
+            rbtnCopy.setOnClickListener(new View.OnClickListener(){
+                public void onClick(View v){ copyStr(rfText, "回复内容"); }});
+            rbtnCopy.setOnLongClickListener(new View.OnLongClickListener(){
+                public boolean onLongClick(View v){
+                    copyStr(rc.text.length() > 0 ? rc.text : rfText, "回复原文");
+                    return true;
+                }});
+            ropRow.addView(rbtnCopy);
+            final boolean rHasMedia = rc.stickerUrl.length() > 0 || rc.images.size() > 0;
+            if(rHasMedia){
+                final String mu = rc.stickerUrl.length() > 0 ? rc.stickerUrl : rc.images.get(0);
+                TextView rbtnUrl = new TextView(this);
+                rbtnUrl.setText("⧉ 复制直链");
+                rbtnUrl.setTextSize(10);
+                rbtnUrl.setTextColor(curDark ? 0xFF9AA4B2 : 0xFF6B7280);
+                rbtnUrl.setPadding(dp(8), dp(4), dp(8), dp(4));
+                rbtnUrl.setOnClickListener(new View.OnClickListener(){
+                    public void onClick(View v){ copyStr(mu, "图片直链"); }});
+                LinearLayout.LayoutParams rulp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+                rulp.leftMargin = dp(6);
+                rbtnUrl.setLayoutParams(rulp);
+                ropRow.addView(rbtnUrl);
+                TextView rbtnSave = new TextView(this);
+                rbtnSave.setText("⬇ 保存图片");
+                rbtnSave.setTextSize(10);
+                rbtnSave.setTextColor(curDark ? 0xFF9AA4B2 : 0xFF6B7280);
+                rbtnSave.setPadding(dp(8), dp(4), dp(8), dp(4));
+                rbtnSave.setOnClickListener(new View.OnClickListener(){
+                    public void onClick(View v){
+                        saveCommentImage(mu, "回复表情包_"
+                            + (rc.cid.length() > 0 ? rc.cid : String.valueOf(System.currentTimeMillis())));
+                    }});
+                ropRow.addView(rbtnSave);
+            }
+            rcard.addView(ropRow);
+            box.addView(rcard);
+        }
+    }
+
+    // ===== 画质/音质优先级（v2.1.9） =====
+    /** 读取用户设置的优先级串，空 = 未设置 */
+    String gearPriority(){
+        try{ return getSharedPreferences(SP, MODE_PRIVATE).getString(KEY_GEAR_PRIORITY, ""); }
+        catch(Throwable t){ return ""; }
+    }
+    void setGearPriority(String v){
+        getSharedPreferences(SP, MODE_PRIVATE).edit().putString(KEY_GEAR_PRIORITY, v).apply();
+    }
+    /** 设置页三列可选项 */
+    static final String[] GEAR_PRIO_OPTS = {
+        "8K", "4K", "2K", "1440P", "1080P", "720P", "540P", "480P", "360P",
+        "无损", "320kbps", "192kbps", "128kbps"
+    };
+    /** 从用户优先级串（逗号分隔，如 \"4K,1080P,720P\"）里挑最匹配的档位下标；没设置返回 -1 */
+    int gearPreferIdx(){
+        String prio = gearPriority();
+        if(prio == null || prio.trim().length() == 0) return -1;
+        String[] order = prio.split(",");
+        boolean music = isMusicPlatform() && !curIsMv;
+        for(int oi = 0; oi < order.length; oi++){
+            String want = order[oi].trim();
+            if(want.length() == 0) continue;
+            for(int i = 0; i < curGears.size(); i++){
+                String g = curGears.get(i)[0];
+                String gl = gearLabel(i).toUpperCase(java.util.Locale.US);
+                String gn = g == null ? "" : g.toLowerCase(java.util.Locale.US);
+                String wl = want.toLowerCase(java.util.Locale.US);
+                // 画质档：标签/档位名包含目标档（4K 不误配 1440P）
+                if(!music){
+                    if(wl.equals("4k")){ if(gl.contains("4K") && !gl.contains("1440")) return i; }
+                    else if(wl.equals("2k")){ if(gl.contains("2K") || gn.indexOf("2k") >= 0) return i; }
+                    else if(wl.equals("1440p")){ if(gl.contains("1440P")) return i; }
+                    else if(wl.equals("8k")){ if(gl.contains("8K")) return i; }
+                    else if(wl.equals("1080p")){ if(gl.contains("1080P")) return i; }
+                    else if(wl.equals("720p")){ if(gl.contains("720P")) return i; }
+                    else if(wl.equals("540p")){ if(gl.contains("540P")) return i; }
+                    else if(wl.equals("480p")){ if(gl.contains("480P")) return i; }
+                    else if(wl.equals("360p")){ if(gl.contains("360P")) return i; }
+                } else {
+                    // 音质档：直接用档位原始标签（tracks 标签如 无损/320/192/128，不走画质换算）
+                    if(wl.indexOf("无损") >= 0 || wl.indexOf("flac") >= 0){ if(gn.indexOf("无损") >= 0 || gn.indexOf("flac") >= 0) return i; }
+                    else if(wl.indexOf("320") >= 0){ if(gn.indexOf("320") >= 0) return i; }
+                    else if(wl.indexOf("192") >= 0){ if(gn.indexOf("192") >= 0) return i; }
+                    else if(wl.indexOf("128") >= 0){ if(gn.indexOf("128") >= 0) return i; }
+                }
+            }
+        }
+        return -1;
+    }
+    /** 新作品渲染前自动取档（v2.1.9）：
+     *  1. 设置了优先级 → 按优先级找最匹配档切 curPlay；
+     *  2. 没设置 → 播放默认 1080P，没有 1080P 再取 720P（其余维持最高档）。
+     *  只切档不重播（渲染流程随后会走 doPlay），也不锁 playFallbackDone，
+     *  起播失败仍允许按旧逻辑降级。 */
+    void applyGearPriorityAuto(){
+        try{
+            if(curGears.size() <= 1) return;
+            int idx = gearPreferIdx();
+            if(idx >= 0){
+                String u = gearUrl(idx);
+                if(u != null && u.length() > 0){
+                    curGearIdx = idx;
+                    curPlay = u;
+                    startedUrl = "";
+                    DypLog.i("GEAR_AUTO_PRIO idx=" + idx + " " + gearLabel(idx));
+                    return;
+                }
+            }
+            // 未设置优先级：播放默认 1080 → 720
+            for(int i = 0; i < curGears.size(); i++){
+                if(gearLabel(i).toUpperCase(java.util.Locale.US).contains("1080P")){
+                    String u = gearUrl(i);
+                    if(u != null && u.length() > 0){
+                        curGearIdx = i; curPlay = u; startedUrl = "";
+                        DypLog.i("GEAR_AUTO_DEF idx=" + i + " 1080P");
+                        return;
+                    }
+                }
+            }
+            for(int i = 0; i < curGears.size(); i++){
+                if(gearLabel(i).toUpperCase(java.util.Locale.US).contains("720P")){
+                    String u = gearUrl(i);
+                    if(u != null && u.length() > 0){
+                        curGearIdx = i; curPlay = u; startedUrl = "";
+                        DypLog.i("GEAR_AUTO_DEF idx=" + i + " 720P");
+                        return;
+                    }
+                }
+            }
+        }catch(Throwable t){ DypLog.i("GEAR_AUTO_ERR " + t); }
+    }
+    /** 设置页优先级行文案 */
+    String gearPriorityLabel(){
+        String v = gearPriority();
+        if(v == null || v.trim().length() == 0) return "未设置 · 下载多档时弹窗选择，播放默认 1080P（没有则 720P）";
+        return "已设置：" + v + " · 播放/下载/悬浮球按此顺序取档，没有就往下降";
+    }
+    /** 多选优先级弹窗（画质 + 音质同一入口） */
+    void showGearPriorityDialog(){
+        String cur = gearPriority();
+        final java.util.Set<String> sel = new java.util.LinkedHashSet<String>();
+        if(cur != null && cur.trim().length() > 0){
+            for(String p : cur.split(",")){ if(p.trim().length() > 0) sel.add(p.trim()); }
+        }
+        final boolean[] checked = new boolean[GEAR_PRIO_OPTS.length];
+        for(int i = 0; i < GEAR_PRIO_OPTS.length; i++){ checked[i] = sel.contains(GEAR_PRIO_OPTS[i]); }
+        dypDlg()
+            .setTitle("画质/音质优先级（按你点选的顺序取档）")
+            .setMultiChoiceItems(GEAR_PRIO_OPTS, checked,
+                new android.content.DialogInterface.OnMultiChoiceClickListener(){
+                    public void onClick(android.content.DialogInterface d, int which, boolean isChecked){
+                        checked[which] = isChecked;
+                    }
+                })
+            .setPositiveButton("保存", new android.content.DialogInterface.OnClickListener(){
+                public void onClick(android.content.DialogInterface d, int w){
+                    // 按列表顺序拼成优先级串（列表靠前 = 优先级更高）
+                    StringBuilder sb = new StringBuilder();
+                    for(int i = 0; i < GEAR_PRIO_OPTS.length; i++){
+                        if(checked[i]){
+                            if(sb.length() > 0) sb.append(",");
+                            sb.append(GEAR_PRIO_OPTS[i]);
+                        }
+                    }
+                    setGearPriority(sb.toString());
+                    showHintToast(sb.length() > 0 ? "优先级已保存：" + sb.toString() : "已清空：恢复弹窗选择 / 默认 1080P");
+                    buildSettingsPage();
+                }
+            })
+            .setNeutralButton("清空", new android.content.DialogInterface.OnClickListener(){
+                public void onClick(android.content.DialogInterface d, int w){
+                    setGearPriority("");
+                    showHintToast("已清空：恢复弹窗选择 / 默认 1080P");
+                    buildSettingsPage();
+                }
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    /** 画质档位弹窗：播放与下载共用。
+     *  选中后：切 curGearIdx / curPlay 并重播（play=true），或直接入队下载（play=false）。 */
+    void showGearDialog(){
+        if(curGears.size() == 0){
+            showHintToast("这条没有多档画质信息");
+            return;
+        }
+        boolean music = isMusicPlatform() && !curIsMv;
+        final String[] labels = new String[curGears.size()];
+        int cur = (curGearIdx >= 0 && curGearIdx < curGears.size()) ? curGearIdx : 0;
+        for(int i = 0; i < curGears.size(); i++){
+            String lb = gearLabel(i);
+            if(lb.length() == 0) lb = "第 " + (i + 1) + " 档";
+            labels[i] = (i == cur ? "▶ " : "") + lb;
+        }
+        dypDlg()
+            .setTitle((music ? "选择音质" : "选择画质") + "（共 " + curGears.size() + " 档）")
+            .setSingleChoiceItems(labels, cur, new android.content.DialogInterface.OnClickListener(){
+                public void onClick(android.content.DialogInterface d, int which){
+                    d.dismiss();
+                    applyGear(which, true);
+                }
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    /** 切到第 idx 档；play=true 立即重播 */
+    void applyGear(final int idx, final boolean play){
+        String u = gearUrl(idx);
+        if(u == null || u.length() == 0){ showHintToast("这一档没有可用地址"); return; }
+        curGearIdx = idx;
+        curPlay = u;
+        startedUrl = "";
+        playFallbackDone = true;   // 用户手动选的档，不要再自动降级
+        DypLog.i("GEAR_PICK idx=" + idx + " " + gearLabel(idx)
+                + " url=" + u.substring(0, Math.min(70, u.length())));
+        final String lbl = gearLabel(idx);
+        if(play){
+            try{ if(miniPlayer != null){ miniPlayer.release(); miniPlayer = null; } }catch(Throwable t){}
+            miniProxyKey = null;
+            doPlay();
+            s("已切到 " + lbl);
+        }
+        showHintToast("画质：" + lbl);
+    }
+
+    /** 下载用：多档时让用户选，选完回调该档地址 */
+    void pickGearThen(final Runnable2 cb){
+        if(curGears.size() <= 1){ cb.run(curPlay == null ? "" : curPlay, curGearIdx); return; }
+        boolean music = isMusicPlatform() && !curIsMv;
+        final String[] labels = new String[curGears.size()];
+        int cur = (curGearIdx >= 0 && curGearIdx < curGears.size()) ? curGearIdx : 0;
+        for(int i = 0; i < curGears.size(); i++){
+            String lb = gearLabel(i);
+            if(lb.length() == 0) lb = "第 " + (i + 1) + " 档";
+            labels[i] = (i == cur ? "▶ " : "") + lb;
+        }
+        dypDlg()
+            .setTitle((music ? "选择要下载的音质" : "选择要下载的画质") + "（共 " + curGears.size() + " 档）")
+            .setSingleChoiceItems(labels, cur, new android.content.DialogInterface.OnClickListener(){
+                public void onClick(android.content.DialogInterface d, int which){
+                    d.dismiss();
+                    String u = gearUrl(which);
+                    if(u == null || u.length() == 0){ showHintToast("这一档没有可用地址"); return; }
+                    DypLog.i("GEAR_PICK_DL idx=" + which + " " + gearLabel(which));
+                    cb.run(u, which);
+                }
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    /** 两参回调（画质选择用，避免额外建接口文件） */
+    interface Runnable2 { void run(String url, int idx); }
+
+    /** 下载 BGM：优先提取原声（curOriginal），没有原声才下背景音乐（curBgm） */
     void downloadBgm(){
+        String src = (curOriginal != null && curOriginal.length() > 0) ? curOriginal : curBgm;
+        String srcTitle = (curOriginal != null && curOriginal.length() > 0) ? curOriginalTitle : curBgmTitle;
+        if(src == null || src.length() == 0){ s("无背景音乐地址"); return; }
         // 文件名带 BGM 标题（清掉非法字符），避免所有 BGM 都叫 dy_xxx_bgm_时间戳
         String safe = "";
         try{
-            safe = curBgmTitle.replaceAll("[\\\\/:*?\"<>|\\s]+", "_");
+            safe = srcTitle.replaceAll("[\\\\/:*?\"<>|\\s]+", "_");
             if(safe.length() > 40) safe = safe.substring(0, 40);
         }catch(Throwable t){ safe = ""; }
         final String tag = "bgm" + (safe.length() > 0 ? "_" + safe : "");
-        s("下载背景音乐中...");
-        appLog("下载", "BGM 开始 " + (curBgmTitle.length() > 0 ? curBgmTitle : curBgm));
+        s((curOriginal != null && curOriginal.length() > 0) ? "提取原声中..." : "下载背景音乐中...");
+        appLog("下载", (curOriginal != null && curOriginal.length() > 0 ? "原声" : "BGM") + " 开始 "
+                + (srcTitle != null && srcTitle.length() > 0 ? srcTitle : src));
         // 快手给的是 m4a 音轨，抖音给的是 mp3 直链 —— 按真实后缀存，避免 .mp3 里装 m4a
         String ext = "mp3";
-        String lower = curBgm.toLowerCase();
+        String lower = src.toLowerCase();
         int qm = lower.indexOf('?');
         if(qm > 0) lower = lower.substring(0, qm);
         if(lower.endsWith(".m4a") || lower.endsWith(".aac")) ext = "m4a";
-        enqueueDownload(curBgm, tag, ext, "音频", "");
+        // 平台目录：BGM 也进「平台/音频」，和转 MP3 一致
+        String pNow = platOf(curUrl == null ? src : curUrl);
+        String ti = (srcTitle != null) ? srcTitle : "";
+        enqueueDownloadPlat(src, tag, ext, "音频", "", pNow, "", "", ti);
     }
 
-    /** 从当前视频提取音频，转码为 MP3（带进度条） */
+    /** 从当前视频提取音频，转码为 MP3（带进度条）
+     *
+     *  按平台自动判断，无需用户设置：
+     *    短视频平台（抖音/快手/TikTok/Instagram/小红书/微视）
+     *        → 优先下完整 BGM 原曲（curBgm / curMusic），拿不到才抽视频音轨；
+     *    长视频平台（B站/YouTube/X/西瓜/头条/微博/腾讯视频…）
+     *        → 没有 BGM 字段，直接抽视频音轨转 MP3。
+     */
     void extractAudio(){
-        // 快手有独立音轨（m4a）就直接下它，几百 KB，比整段视频快一个数量级
-        final boolean useMusic = curMusic != null && curMusic.length() > 0;
-        final String srcUrl = useMusic ? curMusic : curPlay;
+        if(YtParser.isYtUrl(curUrl) || YtParser.isDirectMedia(curPlay)){
+            if(ytTracks == null || !ytTracks.id.equals(curId) || !ytTracks.containsVideo(curPlay)){
+                showHintToast("请重新解析这条 YouTube 视频"); return;
+            }
+            exportYtAudio(ytTracks,curPlay);
+            return;
+        }
+        final boolean wantBgm = isShortVideoPlatform(curUrl == null ? "" : curUrl);
+        // BGM 优先：完整原曲直链（抖音 i_bgm 是完整 MP3，快手 i_music 是完整 m4a）
+        // 只有短视频平台才有这个字段；B站/YouTube/X/西瓜等长视频直接跳过，
+        // 走下面的「抽视频音轨 → 转 MP3」。
+        // 原声优先：有 curOriginal 时提取原声（用户要求 BGM 提取按原声提取）。
+        String bgmSrc = "";
+        String bgmTitleTmp = "";
+        if(wantBgm){
+            if(curOriginal != null && curOriginal.length() > 0){
+                bgmSrc = curOriginal; bgmTitleTmp = curOriginalTitle;
+            } else if(curBgm != null && curBgm.length() > 0){ bgmSrc = curBgm; bgmTitleTmp = curBgmTitle; }
+            else if(curMusic != null && curMusic.length() > 0){ bgmSrc = curMusic; bgmTitleTmp = curBgmTitle; }
+        }
+        // 内部类（下载线程）要引用，必须是 final
+        final String bgmTitle = bgmTitleTmp == null ? "" : bgmTitleTmp;
+        // 没有 BGM 可用（长视频平台或本条无原曲）：抽视频音轨
+        final boolean useMusic = (bgmSrc.length() == 0)
+                && curMusic != null && curMusic.length() > 0;
+        final String srcUrl = bgmSrc.length() > 0 ? bgmSrc : (useMusic ? curMusic : curPlay);
         if(srcUrl == null || srcUrl.length() == 0){ s("无视频地址"); return; }
+        final boolean fromBgm = bgmSrc.length() > 0;
+        DypLog.i("AUDIO_PICK shortVid=" + wantBgm + " fromBgm=" + fromBgm
+                + " useMusic=" + useMusic + " src=" + srcUrl.substring(0, Math.min(70, srcUrl.length())));
         progCancel = false;
-        s(useMusic ? "下载音轨中..." : "提取音频中...");
+        s(fromBgm ? "下载 BGM 原曲中..." : (useMusic ? "下载音轨中..." : "提取音频中..."));
         progShow();
         new Thread(new Runnable(){ public void run(){
             java.io.File tmp = null;
@@ -20810,28 +24692,75 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
                 });
                 if(data == null || data.length < 1024){ s("视频下载失败"); progHide(); return; }
 
-                tmp = new java.io.File(getCacheDir(), useMusic ? "tmp_audio_src.m4a" : "tmp_audio_src.mp4");
+                // BGM 是 mp3/m4a 音轨，视频是 mp4/webm，临时文件后缀必须对得上，
+                // 否则 Mp3Converter 里的 MediaExtractor 按容器嗅探会失败。
+                String tmpExt = "mp4";
+                if(fromBgm || useMusic){
+                    String lu = srcUrl.toLowerCase();
+                    int q0 = lu.indexOf('?');
+                    if(q0 > 0) lu = lu.substring(0, q0);
+                    tmpExt = (lu.endsWith(".mp3") || lu.indexOf("ies-music") >= 0) ? "mp3" : "m4a";
+                } else if(srcUrl.indexOf("ratio=default") >= 0 || srcUrl.toLowerCase().endsWith(".webm")){
+                    tmpExt = "webm";
+                }
+                tmp = new java.io.File(getCacheDir(), "tmp_audio_src." + tmpExt);
                 java.io.FileOutputStream fo = new java.io.FileOutputStream(tmp);
                 fo.write(data); fo.close();
-                DypLog.i("DL done " + data.length + "B music=" + useMusic);
+                DypLog.i("DL done " + data.length + "B music=" + useMusic
+                        + " bgm=" + fromBgm + " ext=" + tmpExt);
                 data = null;
 
                 // ---------- 阶段 2：转码（35% ~ 100%） ----------
-                // 文件名按平台加前缀，方便区分来源
+                // 文件名前缀按「真实平台」来，不再只有 tt/ks/x/dy 四种：
+                // B站转 MP3 要叫 bl_，YouTube 叫 yt_，否则都落 dy_ 分不清来源。
 final String pfx;
-                if(TtParser.isTtUrl(srcUrl)) pfx = "tt_";
-                else if(KsParser.isKsUrl(srcUrl)) pfx = "ks_";
-                else if(isXDomain(srcUrl) || isXDomain(curUrl)) pfx = "x_";
-                else pfx = "dy_";
-                // 分类下载目录（音频）：自定义 > 默认
-                File audioDir = new File(dlDirFor("音频"));
+                String auPlat = platOf(curUrl == null ? srcUrl : curUrl);
+                pfx = mediaPfxOfPlat(auPlat);
+                // BGM 用曲名命名（清掉非法字符），否则统一叫 <id>_audio_时间戳
+                String bgmSafe = "";
+                if(fromBgm){
+                    try{
+                        bgmSafe = bgmTitle == null ? "" : bgmTitle.replaceAll("[\\\\/:*?\"<>|\\s]+", "_");
+                        if(bgmSafe.length() > 40) bgmSafe = bgmSafe.substring(0, 40);
+                    }catch(Throwable t){ bgmSafe = ""; }
+                }
+                // 落盘目录：进「平台/音频」，和其他下载一致；
+                // 网易云这类音乐平台进「音乐」，不是「音频」
+                File audioDir = new File(dlDirFor2(auPlat,
+                        "网易云音乐".equals(auPlat) ? "音乐" : "音频"));
                 if(!audioDir.exists()) audioDir.mkdirs();
                 final java.io.File out = new java.io.File(audioDir,
-                    pfx + curId + "_audio_" + System.currentTimeMillis() + ".mp3");
+                    bgmSafe.length() > 0
+                        ? (pfx + "BGM_" + bgmSafe + "_" + System.currentTimeMillis() + ".mp3")
+                        : (pfx + curId + "_audio_" + System.currentTimeMillis() + ".mp3"));
 
                 long durationMs = Mp3Converter.probeDuration(tmp.getAbsolutePath());
                 final String fmtAll = durationMs > 0 ? String.format(Locale.US, "%.1fs", durationMs / 1000.0) : "?";
                 progSet(0.35f, "转码中  0.0s / " + fmtAll);
+
+                // BGM 原曲本身就是 MP3 直链时不要转码：重编码只会掉音质
+                // （抖音 ies-music 给的就是成品 mp3，转一遍等于二次压缩）
+                if("mp3".equals(tmpExt)){
+                    java.io.FileInputStream fin = null;
+                    java.io.FileOutputStream fout2 = null;
+                    try{
+                        fin = new java.io.FileInputStream(tmp);
+                        fout2 = new java.io.FileOutputStream(out);
+                        byte[] buf = new byte[64 * 1024];
+                        int r;
+                        while((r = fin.read(buf)) > 0) fout2.write(buf, 0, r);
+                    }finally{
+                        try{ if(fin != null) fin.close(); }catch(Throwable t){}
+                        try{ if(fout2 != null) fout2.close(); }catch(Throwable t){}
+                    }
+                    progSet(1f, "完成");
+                    DypLog.i("AUDIO_SAVE_MP3_RAW " + out.getName() + " " + out.length() + "B");
+                    appLog("音频", "✓ " + out.getName() + "（MP3 原音质直存）");
+                    s("音频已保存：" + out.getName());
+                    showHintToast("音频已保存到 Download");
+                    h.postDelayed(new Runnable(){ public void run(){ progHide(); }}, 1200);
+                    return;
+                }
 
                 final String fout = out.getName();
                 boolean ok = Mp3Converter.convert(tmp.getAbsolutePath(), out.getAbsolutePath(), 192, durationMs,
@@ -20922,9 +24851,11 @@ final String pfx;
     String storageStateLabel(){
         try{
             int sdk = android.os.Build.VERSION.SDK_INT;
-            boolean perm = AppInfo.hasStoragePerm(this);
+            boolean allFiles = sdk >= 30 && android.os.Environment.isExternalStorageManager();
             boolean canWrite = ScopedStore.canWriteDir(new File(dlDirFor("视频")));
             if(canWrite) return "正常 · 可直接写入公共下载目录";
+            if(sdk >= 30 && !allFiles) return "缺「所有文件访问」权限 · 点击授权";
+            boolean perm = AppInfo.hasStoragePerm(this);
             if(perm) return "受限 · 将自动改存公共 Download（MediaStore）";
             return "缺权限 · 点击授权";
         }catch(Throwable t){ return "点击查看详情"; }
@@ -20980,17 +24911,37 @@ final String pfx;
         buildSettingsPage();
     }
 
-    /** 下载根目录（兼容旧版：读旧 key 作为根，分类未填时用它/<分类>） */
-    String dlRootDir(){
-        String legacy = getSharedPreferences(SP, MODE_PRIVATE).getString(KEY_DL_PATH, "");
-        if(legacy != null && legacy.length() > 0) return legacy;
+    /** 默认下载根目录（固定值，不读旧 dl_path）。
+     *  「下载保存位置」入口已移除：每平台走独立设置，此值只作未自定义平台的默认根。
+     *  旧版用户在旧入口设置过的全局根在启动时迁移到各平台（见 migrateLegacyDlRoot）。 */
+    String defaultDlRoot(){
         return new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DYParse").getAbsolutePath();
     }
+    /** 旧全局根启动迁移：把 dl_path 的值灌进所有未自定义的平台目录，然后清掉旧值。
+     *  老用户改过「下载保存位置」的话，各平台继续落在同一个根里，行为不变。 */
+    void migrateLegacyDlRoot(){
+        try{
+            String legacy = getSharedPreferences(SP, MODE_PRIVATE).getString(KEY_DL_PATH, "");
+            if(legacy == null || legacy.length() == 0) return;
+            android.content.SharedPreferences.Editor ed = getSharedPreferences(SP, MODE_PRIVATE).edit();
+            for(String p : DL_PLATS){
+                String k = "dl_dir_" + dlPlatKeyOf(p);
+                String cur = getSharedPreferences(SP, MODE_PRIVATE).getString(k, "");
+                if(cur == null || cur.length() == 0){
+                    ed.putString(k, new File(legacy, p).getAbsolutePath());
+                }
+            }
+            ed.putString(KEY_DL_PATH, "").apply();
+            DypLog.i("DL_ROOT_MIGRATED legacy=" + legacy + " -> " + DL_PLATS.length + " 平台");
+        }catch(Throwable t){
+            DypLog.i("DL_ROOT_MIGRATE_ERR " + t);
+        }
+    }
 
-    /** 同时下载数选择（1~8，10/12/16 更激进） */
+/** 同时下载数选择（1~64） */
     void showDlConcDialog(){
         curDark = isDarkMode();
-        final int[] vals = { 1, 2, 3, 4, 5, 6, 8, 10, 12, 16 };
+        final int[] vals = { 1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 56, 64 };
         String[] items = new String[vals.length];
         for(int i = 0; i < vals.length; i++){
             String tip;
@@ -20998,7 +24949,9 @@ final String pfx;
             else if(vals[i] <= 3) tip = "省流量";
             else if(vals[i] <= 6) tip = "较快";
             else if(vals[i] <= 8) tip = "很快（可能被平台限速）";
-            else tip = "拉满（耗电/发热明显）";
+            else if(vals[i] <= 16) tip = "激进（耗电/发热明显）";
+            else if(vals[i] <= 32) tip = "拉满（小心被平台风控）";
+            else tip = "极限（仅建议本地/高速宽带）";
             items[i] = vals[i] + " 个 · " + tip;
         }
         int cur = dlConcurrency();
@@ -21018,26 +24971,46 @@ final String pfx;
             .setNegativeButton("取消", null)
             .create().show();
     }
-
-    /** 单文件分片数选择 */
+    /** 单文件分片数选择：两步弹窗（setMessage 与 setItems 同用会把列表项挤掉） */
     void showSegDialog(){
         curDark = isDarkMode();
-        final int[] vals = { 1, 2, 4, 8, 12, 16 };
+        int cur = InnerDownloader.segCount(this);
+        String curShow = cur == 0 ? "自动" : (cur + " 段");
+        dypDlg()
+            .setTitle("单文件分片数")
+            .setMessage("当前：" + curShow + "\n\n"
+                + "· 每个文件拆成多段同时下载，速度更快\n"
+                + "· 只对支持 Range 的直链生效，且文件需大于 4MB\n"
+                + "· 不支持分片的链接会自动回退单线程续传，不会失败")
+            .setPositiveButton("开始选择", new android.content.DialogInterface.OnClickListener(){
+                public void onClick(android.content.DialogInterface dd, int w){
+                    showSegPickDialog();
+                }
+            })
+            .setNegativeButton("取消", null)
+            .create().show();
+    }
+    /** 分片数纯列表弹窗：不带 setMessage，避免列表项被挤掉 */
+    void showSegPickDialog(){
+        curDark = isDarkMode();
+        final int[] vals = { 0, 1, 2, 4, 8, 12, 16, 24, 32, 48, 64 };
         String[] items = new String[vals.length];
         for(int i = 0; i < vals.length; i++){
             String tip;
-            if(vals[i] == 1) tip = "不分片 · 单线程（最稳，旧机型推荐）";
+            if(vals[i] == 0) tip = "按文件大小自适应（约 1MB/段，封顶 256 段）";
+            else if(vals[i] == 1) tip = "不分片 · 单线程（最稳，旧机型推荐）";
             else if(vals[i] <= 4) tip = "温和加速";
             else if(vals[i] <= 8) tip = "推荐 · 速度明显变快";
-            else tip = "激进 · 耗流量，部分 CDN 会限速";
-            items[i] = vals[i] + " 段 · " + tip;
+            else if(vals[i] <= 16) tip = "激进 · 耗流量，部分 CDN 会限速";
+            else if(vals[i] <= 32) tip = "拉满 · 小心被 CDN 判滥用";
+            else tip = "极限 · 仅建议大文件 + 高速网络";
+            items[i] = (vals[i] == 0 ? "自动" : (vals[i] + " 段")) + " · " + tip;
         }
         int cur = InnerDownloader.segCount(this);
         int sel = 0;
         for(int i = 0; i < vals.length; i++) if(vals[i] == cur) sel = i;
         dypDlg()
-            .setTitle("单文件分片数")
-            .setMessage("只对支持 Range 的直链生效，且文件需大于 4MB。\n" + "不支持分片的链接会自动回退单线程续传，不会失败。")
+            .setTitle("选择分片数")
             .setSingleChoiceItems(items, sel, new android.content.DialogInterface.OnClickListener(){
                 public void onClick(android.content.DialogInterface dd, int which){
                     getSharedPreferences(SP, MODE_PRIVATE).edit()
@@ -21050,7 +25023,6 @@ final String pfx;
             .setNegativeButton("取消", null)
             .create().show();
     }
-
     /** 摘要：「已选 N 个，其余默认」 */
     String dlPlatSummary(){
         int custom = 0;
@@ -21071,7 +25043,7 @@ final String pfx;
             String p = DL_PLATS[i];
             String key = "dl_dir_" + dlPlatKeyOf(p);
             String v = getSharedPreferences(SP, MODE_PRIVATE).getString(key, "");
-            String def = new File(dlRootDir(), p).getAbsolutePath();
+            String def = new File(defaultDlRoot(), p).getAbsolutePath();
             items[i] = p + (v != null && v.length() > 0 ? " · 已改" : "")
                     + "\n" + (v != null && v.length() > 0 ? v : def);
         }
@@ -21090,7 +25062,7 @@ final String pfx;
     void showDlPlatEditDialog(final String plat){
         curDark = isDarkMode();
         final String key = "dl_dir_" + dlPlatKeyOf(plat);
-        final String def = new java.io.File(dlRootDir(), plat).getAbsolutePath();
+        final String def = new java.io.File(defaultDlRoot(), plat).getAbsolutePath();
         String cur = getSharedPreferences(SP, MODE_PRIVATE).getString(key, "");
         final boolean custom = cur != null && cur.length() > 0;
         final String shown = custom ? cur : def;
@@ -21133,6 +25105,7 @@ final String pfx;
         "今日头条", "西瓜视频", "AcFun", "好看视频", "最右", "皮皮虾", "皮皮搞笑",
         "微视", "豆包", "腾讯视频",
         "TikTok", "X", "YouTube", "Instagram",
+        "网易云音乐", "汽水音乐", "QQ音乐", "酷狗音乐", "酷我音乐", "Apple Music",
         "磁力", "其他"
     };
 
@@ -21152,25 +25125,48 @@ final String pfx;
                 || u.contains("pstatp.com") || u.contains("ixigua.com/obj")) return "抖音";
         if(u.contains("kuaishou.com") || u.contains("yximgs.com") || u.contains("kwimgs.com")
                 || u.contains("gifshow.com")) return "快手";
-        if(TtParser.isTtUrl(u) || u.contains("tiktok")) return "TikTok";
-        if(isXDomain(u) || u.contains("twitter.com")) return "X";
+        if(TtParser.isTtUrl(u) || u.contains("tiktok")
+                || u.contains("/api/tt/") || u.contains("tikwm.com")) return "TikTok";
+        if(isXDomain(u) || u.contains("twitter.com") || u.contains("/api/x/dl")) return "X";
         if(YtParser.isYtUrl(u) || u.contains("youtube.com") || u.contains("youtu.be")
-                || u.contains("googlevideo")) return "YouTube";
+                || u.contains("googlevideo") || u.contains("/api/yt/")) return "YouTube";
         if(BiliParser.isBiliUrl(u) || u.contains("bilibili.com") || u.contains("b23.tv")
                 || u.contains("bilivideo")) return "B站";
         if(u.contains("instagram.com") || u.contains("cdninstagram.com")) return "Instagram";
-        if(u.contains("weibo.com") || u.contains("m.weibo.cn") || u.contains("sinaimg")) return "微博";
-        if(u.contains("v.qq.com")) return "腾讯视频";
+        if(u.contains("weibo.com") || u.contains("m.weibo.cn") || u.contains("sinaimg")
+                || u.contains("weibocdn") || u.contains("f.video.weibo")) return "微博";
+        if(u.contains("v.qq.com") || u.contains("om.tc.qq.com") || u.contains(".tc.qq.com")) return "腾讯视频";
         if(u.contains("weixin.qq.com") || u.contains("finder.video.qq")) return "微信视频号";
+        if(u.contains("mp.weixin.qq.com") || u.contains("wx.qq.com") || u.contains("qpic.cn")) return "微信公众号";
         if(XhsParser.isXhsUrl(u) || u.contains("xiaohongshu.com") || u.contains("xhscdn")) return "小红书";
-        if(u.contains("toutiao.com")) return "今日头条";
+        if(u.contains("toutiao.com") || u.contains("bytedanceapi.com")) return "今日头条";
         if(u.contains("ixigua.com")) return "西瓜视频";
         if(u.contains("acfun.cn")) return "AcFun";
-        if(u.contains("haokan.baidu.com")) return "好看视频";
+        if(u.contains("haokan.baidu.com") || u.contains("bdstatic.com")) return "好看视频";
         if(u.contains("pipix.com")) return "皮皮虾";
+        if(u.contains("ppgao") || u.contains("pipigao")) return "皮皮搞笑";
         if(u.contains("zuiyou.com")) return "最右";
-        if(u.contains("weishi.qq.com")) return "微视";
+        if(u.contains("weishi.qq.com") || u.contains("isee.weishi")) return "微视";
         if(u.contains("doubao.com")) return "豆包";
+        if(u.contains("music.163.com") || u.contains("163cn.tv")
+                || u.contains("music-api") || u.contains("gdstudio")
+                || u.contains("i-meto.com")) return "网易云音乐";
+        // 汽水音乐：字节音频 CDN（365yg，mime_type=audio_*）+ 分享域名
+        // 注意：豆包视频也走 365yg（mime_type=video_mp4），必须靠 mime_type 区分，
+        // 否则豆包视频会误判成汽水，下载到汽水目录。
+        if(u.contains("qishui.douyin.com") || u.contains("qishui.com")
+                || (u.contains("365yg.com") && u.contains("mime_type=audio"))) return "汽水音乐";
+        // QQ音乐（y.qq.com / qqmusic）
+        if(u.contains("y.qq.com") || u.contains("i.y.qq.com")
+                || u.contains("qqmusic.qq.com") || u.contains("c.y.qq.com")
+                || u.contains("stream.qqmusic.qq.com")) return "QQ音乐";
+        // 酷狗音乐（kugou.com / imge.kugou.com 封面 / fsdg 下载 CDN）
+        if(u.contains("kugou.com") || u.contains("kugou.urlshare")) return "酷狗音乐";
+        // 酷我音乐（kuwo.cn / 下载 CDN）
+        if(u.contains("kuwo.cn")) return "酷我音乐";
+        // Apple Music（music.apple.com / mzstatic 封面）
+        if(u.contains("music.apple.com") || u.contains("itunes.apple.com")
+                || u.contains("mzstatic.com")) return "Apple Music";
         return "其他";
     }
 
@@ -21198,24 +25194,29 @@ final String pfx;
         if("X".equals(plat)) return "x";
         if("YouTube".equals(plat)) return "youtube";
         if("Instagram".equals(plat)) return "instagram";
+        if("网易云音乐".equals(plat)) return "m163";
+        if("汽水音乐".equals(plat)) return "qishui";
+        if("QQ音乐".equals(plat)) return "qqmusic";
+        if("酷狗音乐".equals(plat)) return "kgmusic";
+        if("酷我音乐".equals(plat)) return "kwmusic";
+        if("Apple Music".equals(plat)) return "applemusic";
         if("磁力".equals(plat)) return "magnet";
         return "other";
     }
 
-    /** 平台根目录：用户自定义 > 默认 Download/DYParse/<平台> */
+    /** 平台根目录：用户自定义 > 默认 Download/DYParse/<平台>。
+     *  「下载保存位置」入口已移除：每平台走独立设置，不存在全局根覆盖。 */
     String dlPlatDir(String plat){
         String key = "dl_dir_" + dlPlatKeyOf(plat);
         String v = getSharedPreferences(SP, MODE_PRIVATE).getString(key, "");
         if(v != null && v.length() > 0) return v;
-        return new File(dlRootDir(), plat).getAbsolutePath();
+        return new File(defaultDlRoot(), plat).getAbsolutePath();
     }
-
     /** 最终落盘目录 = 平台根目录 / 分类（视频/图片/动图/音频/合集） */
     String dlDirFor2(String plat, String cat){
         String base = dlPlatDir(plat);
         return new File(base, cat).getAbsolutePath();
     }
-
     /** 分类 → prefs key */
     static String dlKeyOf(String cat){
         if("图片".equals(cat)) return KEY_DL_IMG;
@@ -21373,6 +25374,40 @@ final String pfx;
         if(s.matches(".*/(video|note|slides|photo)/\\d{6,25}.*")) return "作品页路径";
         return "";
     }
+    /** 平台名 → 文件名前缀（mediaPfx 的补充：按已知平台名取，不猜 URL 域名） */
+    static String mediaPfxByPlat(String plat){
+        if(plat == null || plat.length() == 0) return "dl_";
+        if("抖音".equals(plat)) return "dy_";
+        if("快手".equals(plat)) return "ks_";
+        if("B站".equals(plat)) return "bl_";
+        if("小红书".equals(plat)) return "xhs_";
+        if("微信视频号".equals(plat)) return "sph_";
+        if("微信公众号".equals(plat)) return "wxmp_";
+        if("微博".equals(plat)) return "wb_";
+        if("今日头条".equals(plat)) return "ttoutiao_";
+        if("西瓜视频".equals(plat)) return "xg_";
+        if("AcFun".equals(plat)) return "ac_";
+        if("好看视频".equals(plat)) return "hk_";
+        if("最右".equals(plat)) return "zy_";
+        if("皮皮虾".equals(plat)) return "ppx_";
+        if("皮皮搞笑".equals(plat)) return "ppgg_";
+        if("微视".equals(plat)) return "ws_";
+        if("豆包".equals(plat)) return "db_";
+        if("腾讯视频".equals(plat)) return "tx_";
+        if("TikTok".equals(plat)) return "tt_";
+        if("X".equals(plat)) return "x_";
+        if("YouTube".equals(plat)) return "yt_";
+        if("Instagram".equals(plat)) return "ins_";
+        if("网易云音乐".equals(plat)) return "m163_";
+        if("汽水音乐".equals(plat)) return "qs_";
+        if("QQ音乐".equals(plat)) return "qq_";
+        if("酷狗音乐".equals(plat)) return "kg_";
+        if("酷我音乐".equals(plat)) return "kw_";
+        if("Apple Music".equals(plat)) return "am_";
+        if("磁力".equals(plat)) return "bt_";
+        return "dl_";
+    }
+
     /** 按链接判定文件名前缀（跟下载平台目录保持一致） */
     static String mediaPfx(String u){
         if(u == null) return "dl_";
@@ -21380,12 +25415,27 @@ final String pfx;
             if(TtParser.isTtUrl(u)) return "tt_";
             if(KsParser.isKsUrl(u) || u.indexOf("kuaishou") >= 0 || u.indexOf("kwaicdn") >= 0) return "ks_";
             if(isXDomain(u) || u.indexOf("twitter.com") >= 0) return "x_";
-            if(YtParser.isYtUrl(u) || u.indexOf("googlevideo") >= 0) return "yt_";
+            if(YtParser.isYtUrl(u) || u.indexOf("googlevideo") >= 0 || u.indexOf("/api/yt/stream") >= 0) return "yt_";
             if(BiliParser.isBiliUrl(u) || u.indexOf("bilivideo") >= 0 || u.indexOf("hdslb") >= 0) return "bl_";
             if(u.indexOf("xhscdn") >= 0 || u.indexOf("xiaohongshu") >= 0) return "xhs_";
-            if(u.indexOf("sinaimg") >= 0 || u.indexOf("weibo") >= 0) return "wb_";
+            if(u.indexOf("sinaimg") >= 0 || u.indexOf("weibo") >= 0 || u.indexOf("weibocdn") >= 0) return "wb_";
             if(u.indexOf("ixigua") >= 0) return "xg_";
             if(u.indexOf("toutiao") >= 0) return "ttoutiao_";
+            if(u.indexOf("acfun") >= 0) return "ac_";
+            if(u.indexOf("haokan") >= 0) return "hk_";
+            if(u.indexOf("pipix") >= 0) return "ppx_";
+            if(u.indexOf("zuiyou") >= 0) return "zy_";
+            if(u.indexOf("weishi") >= 0) return "ws_";
+            if(u.indexOf("doubao") >= 0) return "db_";
+            if(u.indexOf("music.163") >= 0 || u.indexOf("163cn") >= 0) return "m163_";
+            if(u.indexOf("365yg") >= 0 && u.indexOf("mime_type=audio") >= 0) return "qs_";
+            if(u.indexOf("qishui") >= 0) return "qs_";
+            if(u.indexOf("y.qq.com") >= 0 || u.indexOf("qqmusic") >= 0
+                    || u.indexOf("stream.qqmusic.qq.com") >= 0) return "qq_";
+            if(u.indexOf("kugou") >= 0) return "kg_";
+            if(u.indexOf("kuwo") >= 0) return "kw_";
+            if(u.indexOf("music.apple") >= 0 || u.indexOf("itunes.apple") >= 0
+                    || u.indexOf("mzstatic") >= 0) return "am_";
             if(u.indexOf("douyin") >= 0 || u.indexOf("amemv") >= 0
                     || u.indexOf("iesdouyin") >= 0 || u.indexOf("douyinpic") >= 0) return "dy_";
         }catch(Throwable t){}
@@ -21453,6 +25503,16 @@ final String pfx;
             }
             String t = tag == null ? "" : tag.replace("/", "_").replace("\\", "_");
             String pfx = mediaPfx(u);
+            // 当前解析目标强制平台名（豆包等 CDN 域名与其它平台共享，
+            // 如豆包图集 URL 是 douyinpic.com 会被判成 dy_）：直接按平台名取前缀
+            if(curPlatOverride != null && curPlatOverride.length() > 0){
+                pfx = mediaPfxByPlat(curPlatOverride);
+            }
+            // 服务器中转地址（/api/yt/stream、/api/tt/dl 等）域名认不出平台，
+            // 用「当前解析目标」补判，避免 YouTube 中转下载的文件叫 dl_xxx
+            if("dl_".equals(pfx) && curUrl != null && curUrl.length() > 0){
+                pfx = mediaPfx(curUrl);
+            }
 
             // 【按标题命名】—— 用户要求：下载的文件用视频标题，并去掉表情/特殊符号
             String clean = safeFileTitle(title);
@@ -21504,6 +25564,16 @@ final String pfx;
         DlTask t = new DlTask(url, tag, ext, cat, mixDir, "", "", audioUrl);
         try{ InnerDownloader.clearCancel(t.url); dlDeleted.remove(dlTaskKey(t)); }catch(Throwable te){}
         t.plat = platOf(url);
+        // 当前解析目标强制平台名（豆包等 CDN 域名与其它平台共享，platOf 猜不准）
+        if(curPlatOverride != null && curPlatOverride.length() > 0){
+            t.plat = curPlatOverride;
+            DypLog.i("DL_PLAT_CUR_FORCE plat=" + t.plat + " tag=" + tag);
+        }
+        // 服务器中转地址（/api/yt/stream）域名认不出平台：用当前解析目标补判
+        if("其他".equals(t.plat) && curUrl != null && curUrl.length() > 0){
+            String p2 = platOf(curUrl);
+            if(!"其他".equals(p2)) t.plat = p2;
+        }
         // 文件名：优先用当次解析出的标题（curDesc），失败回落到 平台id_tag
         try{ t.nameBase = taskStableName(url, tag, "", curDesc); }catch(Throwable e){}
         downloadQueue.add(t);
@@ -21551,6 +25621,10 @@ final String pfx;
     void enqueueDownloadPlat(String url, String tag, String ext, String cat,
                              String mixDir, String platOverride, String stableId,
                              String liveUrl, String title){
+        enqueueDownloadPlat(url, tag, ext, cat, mixDir, platOverride, stableId, liveUrl, title, "");
+    }
+    private void enqueueDownloadPlat(String url, String tag, String ext, String cat,
+            String mixDir, String platOverride, String stableId, String liveUrl, String title, String audioUrl){
         if(BtDownloader.isMagnet(url) || (url != null && url.indexOf(".torrent") > 0)){
             final String mm = url;
             h.post(new Runnable(){ public void run(){ startMagnetDownload(mm); }});
@@ -21568,13 +25642,16 @@ final String pfx;
             }
         }
         DlTask t = new DlTask(url, tag, ext, cat, mixDir,
-                (liveUrl == null ? "" : liveUrl), "", "");
+                (liveUrl == null ? "" : liveUrl), "", audioUrl);
         try{ InnerDownloader.clearCancel(t.url); dlDeleted.remove(dlTaskKey(t)); }catch(Throwable te){}
-        // 平台：优先用调用方给的，没有再让 platOf 猜
+        // 平台：优先用调用方给的，再当前解析目标的强制平台名，最后让 platOf 猜
         String p = (platOverride == null) ? "" : platOverride.trim();
         if(p.length() > 0){
             t.plat = p;
             DypLog.i("DL_PLAT_FORCE plat=" + p + " tag=" + tag);
+        }else if(curPlatOverride != null && curPlatOverride.length() > 0){
+            t.plat = curPlatOverride;
+            DypLog.i("DL_PLAT_CUR_FORCE plat=" + t.plat + " tag=" + tag);
         }else{
             t.plat = platOf(url);
         }
@@ -22060,6 +26137,8 @@ final String pfx;
         boolean silent = false;
         /** 下载平台（抖音/快手/B站/YouTube/…），决定存到哪个平台目录 */
         String plat = "";
+        /** 实况转 MP4 时混入的背景音乐直链 */
+        String bgmUrl = "";
         boolean isLive(){ return liveUrl.length() > 0; }
     }
 
@@ -22204,6 +26283,8 @@ final String pfx;
                         }
                     }
                     final File target = new File(workDir, name);
+                    final boolean ytFile = "视频".equals(task.cat) && ("YouTube".equals(task.plat) || YtParser.isDirectMedia(task.url));
+                    final File incoming = ytFile ? new File(workDir,"." + name + ".yt-check") : target;
                     lastCatDir[0] = catDir.getAbsolutePath();
                     // 速度采样状态：[0]=上次采样时间ms，[1]=上次采样的字节数
                     final long[] speedState = new long[]{ System.currentTimeMillis(), 0L };
@@ -22227,11 +26308,15 @@ final String pfx;
                     }
 
                     boolean ok;
-                    if(task.isLive()){
+                    if((YtParser.isRelay(task.url) || YtParser.isRelay(task.audioUrl) || ("YouTube".equals(task.plat) && "视频".equals(task.cat)))
+                            && !YtParser.canUseMedia(task.url, task.audioUrl)){
+                        appLog("下载", "当前 YouTube 任务使用中转地址，请重新解析视频");
+                        ok = false;
+                    } else if(task.isLive()){
                         ok = downloadLivePhoto(task, target);
                     } else if(task.audioUrl != null && task.audioUrl.length() > 0){
                         // YouTube direct：视频轨 + 音频轨分别下载，MediaMuxer 本地合成 mp4
-                        ok = downloadDualTrack(task, target, idx, total);
+                        ok = downloadDualTrack(task, incoming, idx, total);
                     } else {
                         // TikTok 下载必须复用解析阶段的 Session。
                         // 这里原来写的是 new TtParser.Session()，等于新建一个空 cookie 容器，
@@ -22245,7 +26330,7 @@ final String pfx;
                             try{ ckLen = ((TtParser.Session) ttSes).cookieHeader().length(); }catch(Throwable t){}
                             DypLog.i("TT_DL_SESSION reuse=" + (ttSes == curSession) + " ckLen=" + ckLen);
                         }
-                        ok = InnerDownloader.fetch(task.url, target, new InnerDownloader.Cb(){
+                        ok = InnerDownloader.fetch(task.url, incoming, new InnerDownloader.Cb(){
                             @Override public void onStart(long totalBytes){
                                 progSet(0f, String.format(Locale.US, "(%d/%d) 下载中  %s",
                                         idx, total, InnerDownloader.sizeText(totalBytes)));
@@ -22278,17 +26363,31 @@ final String pfx;
                                         : (InnerDownloader.sizeText(done) + spd));
                             }
                             @Override public void onDone(boolean ok2, File out, String msg){
+                                if(ytFile && ok2) return;
                                 DypLog.i("DL_END " + idx + "/" + total + " ok=" + ok2 + " " + msg);
                                 String name = out != null ? out.getName() : (target != null ? target.getName() : "?");
                                 appLog("下载", (ok2 ? "✓ " : "✗ ") + name + "  " + msg);
                                 // 失败时清掉半成品，避免空文件留在下载目录
-                                if(!ok2 && target != null && target.exists() && target.length() < 1024){
+                                if(!ytFile && !ok2 && target != null && target.exists() && target.length() < 1024){
                                     try{ target.delete(); }catch(Throwable t){}
                                 }
                             }
                         }, ttSes, MainActivity.this);
                     }
 
+                    if(ytFile && ok){
+                        ok = YtFileCheck.hasAudioVideo(incoming);
+                        if(!ok){
+                            appLog("下载", "✗ YouTube 文件音视频轨校验失败");
+                            if(incoming.isFile()) incoming.delete();
+                        }else if(target.exists() || !incoming.renameTo(target)){
+                            appLog("下载", "✗ 文件未能保存到目标位置，临时文件已保留");
+                            ok = false;
+                        }else{
+                            DypLog.i("YT_SAVED bytes=" + target.length());
+                            appLog("下载", "✓ " + target.getName() + "  " + InnerDownloader.sizeText(target.length()));
+                        }
+                    }
                     if(!ok) dlRowUpdate(rowKey, -1, "✗ 失败（可重试续传）");
                     // 关键：必须通知系统媒体库，否则文件在磁盘上但相册看不到
                     if(ok){
@@ -22326,7 +26425,11 @@ final String pfx;
 // 记录实际落盘目录（完整路径）
                         try{ savedDirs.add(real.getParentFile().getAbsolutePath()); }catch(Throwable t){}
                     }
-                    h.post(new Runnable(){ public void run(){ progSet(1f, "(" + idx + "/" + total + ") 完成"); }});
+                    final boolean completed = ok;
+                    h.post(new Runnable(){ public void run(){
+                        boolean paused = dlPaused.contains(dlTaskKey(task));
+                        progSet(completed ? 1f : 0f, "(" + idx + "/" + total + ") " + (completed ? "完成" : paused ? "已暂停" : "失败"));
+                    }});
                     // 用户主动暂停：不要把这行改写成「✗ 失败」，
                     // 否则暂停状态一闪就被失败覆盖，看着像暂停没生效。
                     if(dlPaused.contains(dlTaskKey(task))){
@@ -22346,8 +26449,8 @@ final String pfx;
         return n;
     }
 
-    /** 同时下载数上限 */
-    static final int DL_CONC_MAX = 16;
+    /** 同时下载数上限（v2.1.6 起放开到 64：批量/主页/合集拉满跑） */
+    static final int DL_CONC_MAX = 64;
 
     /** 文件名去重锁：并发时避免两个任务抢到同一个 _2 后缀 */
     final Object dlNameLock = new Object();
@@ -22996,19 +27099,59 @@ final String pfx;
      *  - 实况照片（.jpg 内含 MP4）走图片集合，华为相册能识别实况标记。
      *  - 扫描是异步的，不阻塞下载队列。
      */
+
+    static String mimeOf(String name){
+        String n = name == null ? "" : name.toLowerCase();
+        if(n.endsWith(".jpg") || n.endsWith(".jpeg")) return "image/jpeg";
+        if(n.endsWith(".png")) return "image/png";
+        if(n.endsWith(".webp")) return "image/webp";
+        if(n.endsWith(".gif")) return "image/gif";
+        if(n.endsWith(".heic")) return "image/heic";
+        if(n.endsWith(".mp4")) return "video/mp4";
+        if(n.endsWith(".mov")) return "video/quicktime";
+        if(n.endsWith(".mkv")) return "video/x-matroska";
+        if(n.endsWith(".mp3")) return "audio/mpeg";
+        if(n.endsWith(".m4a")) return "audio/mp4";
+        if(n.endsWith(".flac")) return "audio/flac";
+        return null;
+    }
+
+
+    static boolean inGalleryDir(String path){
+        if(path == null) return false;
+        String p = path.toLowerCase();
+        return p.contains("/movies/") || p.contains("/pictures/")
+                || p.contains("/dcim/");
+    }
+
+    void mirrorToGallery(final File f){
+        if(f == null || !f.exists() || inGalleryDir(f.getAbsolutePath())) return;
+        new Thread(new Runnable(){ public void run(){
+            String sub = f.getParentFile() == null ? "" : f.getParentFile().getName();
+            String plat = (f.getParentFile() != null
+                    && f.getParentFile().getParentFile() != null)
+                    ? f.getParentFile().getParentFile().getName() : "";
+            String subDir = (plat.length() > 0 ? plat + "/" : "") + sub;
+            android.net.Uri u = ScopedStore.saveToDownloads(
+                    MainActivity.this, f, subDir, f.getName());
+            DypLog.i("MIRROR " + f.getName() + " -> " + u);
+        }}).start();
+    }
+
     void scanMedia(final File f){
         if(f == null || !f.exists()) return;
         try{
             android.media.MediaScannerConnection.scanFile(
                 getApplicationContext(),
                 new String[]{ f.getAbsolutePath() },
-                null,
+                new String[]{ mimeOf(f.getName()) },
                 new android.media.MediaScannerConnection.OnScanCompletedListener(){
                     public void onScanCompleted(String path, android.net.Uri uri){
                         DypLog.i("SCAN done path=" + path + " uri=" + uri);
                     }
                 });
             DypLog.i("SCAN request " + f.getName());
+            mirrorToGallery(f);
         }catch(Throwable t){
             DypLog.i("SCAN_ERR " + t);
         }
@@ -23020,7 +27163,7 @@ final String pfx;
      *
      * 覆盖范围：
      *  - 默认目录 Download/DYParse/ 及其所有子目录
-     *  - 用户在设置里自定义的四个分类目录（若不在默认目录下）
+     *  - 用户在设置里自定义的平台目录（若不在默认目录下）
      */
     void fixMediaLibrary(){
         new Thread(new Runnable(){ public void run(){
@@ -23029,16 +27172,18 @@ final String pfx;
             // 默认根目录
             roots.add(new File(android.os.Environment.getExternalStoragePublicDirectory(
                     android.os.Environment.DIRECTORY_DOWNLOADS), "DYParse").getAbsolutePath());
-            // 用户自定义的分类目录
+            // 用户自定义的平台目录（下载真正落盘的地方）
             try{
-                String[] cats = new String[]{"视频", "图片", "动图", "音频", "合集"};
-                for(String c : cats){
-                    String d = dlDirFor(c);
-                    if(d != null && d.length() > 0) roots.add(d);
+                for(String p : DL_PLATS){
+                    roots.add(dlPlatDir(p));
                 }
             }catch(Throwable t){}
 
             for(String root : roots){
+                try{
+                    File nm = new File(root, ".nomedia");
+                    if(nm.exists()) nm.delete();
+                }catch(Throwable t){}
                 collectMedia(new File(root), paths, 0);
             }
             DypLog.i("FIXMEDIA found=" + paths.size());
@@ -23053,33 +27198,38 @@ final String pfx;
                     "正在补录 " + paths.size() + " 个文件…", Toast.LENGTH_SHORT).show();
             }});
 
-            final int[] done = new int[]{0};
-            final int totalN = paths.size();
-            android.media.MediaScannerConnection.scanFile(
-                getApplicationContext(),
-                paths.toArray(new String[0]),
-                null,
-                new android.media.MediaScannerConnection.OnScanCompletedListener(){
-                    public void onScanCompleted(String path, android.net.Uri uri){
-                        int n;
-                        synchronized(done){ n = ++done[0]; }
-                        DypLog.i("FIXMEDIA " + n + "/" + totalN + " -> " + uri);
-                        if(n >= totalN){
-                            h.post(new Runnable(){ public void run(){
-                                Toast.makeText(MainActivity.this,
-                                    "已补录 " + totalN + " 个文件，打开相册看看",
-                                    Toast.LENGTH_LONG).show();
-                            }});
-                            appLog("媒体库", "补录完成 " + totalN + " 个文件");
-                        }
-                    }
-                });
+            int okN = 0;
+            for(String path : paths){
+                File f = new File(path);
+                String sub = f.getParentFile() == null ? "" : f.getParentFile().getName();
+                String plat = (f.getParentFile() != null
+                        && f.getParentFile().getParentFile() != null)
+                        ? f.getParentFile().getParentFile().getName() : "";
+                String subDir = (plat.length() > 0 ? plat + "/" : "") + sub;
+                android.net.Uri u;
+                if(inGalleryDir(path)){
+                    scanMedia(f);
+                    u = android.net.Uri.parse("scan://ok");
+                } else {
+                    u = ScopedStore.saveToDownloads(
+                            MainActivity.this, f, subDir, f.getName());
+                }
+                if(u != null) okN++;
+                DypLog.i("FIXMEDIA mirror " + f.getName() + " -> " + u);
+            }
+            final int doneN = okN;
+            h.post(new Runnable(){ public void run(){
+                Toast.makeText(MainActivity.this,
+                    "已补录 " + doneN + " 个文件到相册目录，打开相册看看",
+                    Toast.LENGTH_LONG).show();
+            }});
+            appLog("媒体库", "补录完成 " + doneN + " 个文件");
         }}).start();
     }
 
     /** 递归收集媒体文件（图片/视频/音频），限深度防死循环 */
     static void collectMedia(File dir, java.util.List<String> out, int depth){
-        if(dir == null || depth > 4 || !dir.isDirectory()) return;
+        if(dir == null || depth > 8 || !dir.isDirectory()) return;
         File[] fs = dir.listFiles();
         if(fs == null) return;
         for(File f : fs){
@@ -23087,10 +27237,15 @@ final String pfx;
                 collectMedia(f, out, depth + 1);
             } else {
                 String n = f.getName().toLowerCase();
+                if(n.startsWith(".trashed") || n.endsWith(".part")) return;
                 if(n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png")
                    || n.endsWith(".webp") || n.endsWith(".mp4") || n.endsWith(".mp3")
-                   || n.endsWith(".m4a") || n.endsWith(".gif")){
-                    if(f.length() > 1024) out.add(f.getAbsolutePath());
+                   || n.endsWith(".m4a") || n.endsWith(".gif") || n.endsWith(".heic")
+                   || n.endsWith(".mov") || n.endsWith(".mkv") || n.endsWith(".flac")
+                   || n.endsWith(".bmp") || n.endsWith(".avif") || n.endsWith(".webm")
+                   || n.endsWith(".aac") || n.endsWith(".wav") || n.endsWith(".ogg")){
+                    if(f.length() > 0 && !out.contains(f.getAbsolutePath()))
+                        out.add(f.getAbsolutePath());
                 }
             }
         }
