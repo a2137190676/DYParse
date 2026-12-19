@@ -38,6 +38,8 @@ public class AggApi {
 
     /** video-crack v2 解析端点 */
     static final String BASE_VC = "http://47.99.158.118/video-crack/v2/parse";
+    /** 微信视频号解析：BugPk-Api 统一 JSON 3.0（免 Cookie，直接拿视频流/图集/音乐） */
+    static final String BPK_WXSPH = "https://api-new.ifphp.com/api/wxsph";
     /** 即梦AI 视频信息（来自 short_videos/JimengParser.php） */
     static final String JIMENG_API = "https://jimeng.jianying.com/mweb/v1/get_item_info";
     /** 豆包 分享视频信息（来自 short_videos/DoubaoParser.php） */
@@ -74,6 +76,7 @@ public class AggApi {
 
         public boolean hasVideo(){ return playUrl != null && playUrl.length() > 0; }
         public boolean hasImages(){ return images != null && !images.isEmpty(); }
+        public boolean hasMusic(){ return musicUrl != null && musicUrl.length() > 0; }
     }
 
     // ---------------- 平台识别 ----------------
@@ -217,7 +220,20 @@ public class AggApi {
         }
         // 豆包不在此处理：supported() 已排除，交给 DoubaoParser（含 get_play_info 协议）
 
-        // 线路 1：video-crack v2
+        // 线路 1：微信视频号 —— BugPk-Api 免 Cookie 直取视频流/图集/音乐（统一 JSON 3.0）
+        // 成功直接返回；失败/限流回退到 video-crack v2 与本地 sph 链路。
+        if(lu.contains("weixin.qq.com/sph/") || lu.contains("channels.weixin.qq.com")){
+            Item wv = wxsph(ctx, url);
+            if(wv.ok){
+                DypLog.i("AGG_WXSPH_OK v=" + wv.hasVideo()
+                    + " imgs=" + wv.images.size() + " music=" + wv.hasMusic()
+                    + " ms=" + (System.currentTimeMillis() - t0));
+                return wv;
+            }
+            DypLog.i("AGG_WXSPH_MISS err=" + wv.err + " → video-crack 回退");
+        }
+
+        // 线路 2：video-crack v2
         Item it = call(ctx, url);
         // 小红书：两条独立问题要一起解决
         //   (1) 接口偶发 code=-2「不支持的内容」（实测约 1/10 概率），
@@ -481,6 +497,103 @@ public class AggApi {
     }
 
 
+    /** 调 BugPk-Api 微信视频号解析（统一 JSON 3.0，免 Cookie）。
+     *  请求：GET https://api-new.ifphp.com/api/wxsph?key=KEY&url=<分享链接>
+     *  成功码：code=200（HTTP 200 不代表业务成功，必须查 JSON code）。
+     *  字段：data.type video/image/live；data.url 主视频；data.video_backup 备选档；
+     *        data.images 图集；data.music.{url,title,author}；data.cover 封面。
+     */
+    static Item wxsph(Context ctx, String url){
+        Item it = new Item();
+        it.src = "bugpk-wxsph";
+        it.platform = "微信视频号";
+        try{
+            String full = BPK_WXSPH + "?key=" + java.net.URLEncoder.encode(WxsphSecret.key(), "UTF-8")
+                + "&url=" + java.net.URLEncoder.encode(url, "UTF-8");
+            String body = httpGet(ctx, full, 12000, 20000);
+            if(body == null || body.length() == 0){
+                it.err = "空响应";
+                return it;
+            }
+            JSONObject j = new JSONObject(body);
+            int code = j.optInt("code", -999);
+            if(code != 200){
+                it.err = "code=" + code + " " + j.optString("msg", "");
+                return it;
+            }
+            Object dO = j.opt("data");
+            // 失败时 data 固定为 []，成功时才是媒体对象
+            if(dO == null || dO instanceof JSONArray){
+                it.err = "data 为空或为数组";
+                return it;
+            }
+            JSONObject d = (JSONObject) dO;
+            fillWxsph(it, d);
+            it.ok = it.hasVideo() || it.hasImages();
+            if(!it.ok) it.err = "无播放地址与图片";
+        }catch(Throwable t){
+            it.err = "EX " + t;
+        }
+        return it;
+    }
+
+    /** 把 BugPk 统一 JSON 3.0 的 data 映射到 Item */
+    static void fillWxsph(Item it, JSONObject d){
+        it.type = "video";
+        String type = d.optString("type", "video");
+        if("image".equals(type)) it.type = "images";
+        it.title = firstOf(d, "title", "desc");
+        it.desc = firstOf(d, "desc", "title");
+        JSONObject author = d.optJSONObject("author");
+        if(author != null){
+            it.author = author.optString("name", "");
+            it.avatar = author.optString("avatar", "");
+        }
+        it.cover = httpsify(d.optString("cover", ""));
+        it.playUrl = httpsify(d.optString("url", ""));
+        it.quality = d.optString("quality", "");
+        // 备选视频档：video_backup 数组，每项 {label,quality,url,width,height,...}
+        JSONArray vb = d.optJSONArray("video_backup");
+        if(vb != null){
+            for(int i = 0; i < vb.length(); i++){
+                JSONObject g = vb.optJSONObject(i);
+                if(g == null) continue;
+                String gu = httpsify(g.optString("url", ""));
+                if(gu.length() == 0) continue;
+                String lb = g.optString("quality", "");
+                if(lb.length() == 0) lb = g.optString("label", "");
+                if(lb.length() == 0) lb = g.optString("gear_name", "");
+                if(lb.length() == 0) lb = "备选" + (i + 1);
+                it.gears.add(new String[]{ lb, gu, "" });
+            }
+        }
+        // 主视频也进档位表（无备选时至少一档）
+        if(it.playUrl.length() > 0 && it.gears.isEmpty()){
+            it.gears.add(new String[]{ it.quality.length() > 0 ? it.quality : "默认", it.playUrl, "" });
+        }
+        // 图集
+        JSONArray im = d.optJSONArray("images");
+        if(im != null){
+            for(int i = 0; i < im.length(); i++){
+                Object o = im.opt(i);
+                String v = o instanceof String ? ((String) o).trim() : "";
+                if(v.length() > 0) it.images.add(httpsify(v));
+            }
+        }
+        // 音乐（BGM）
+        JSONObject mu = d.optJSONObject("music");
+        if(mu != null){
+            String murl = httpsify(mu.optString("url", ""));
+            if(murl.length() > 0){
+                it.musicUrl = murl;
+                String mtitle = mu.optString("title", "");
+                if(mtitle.length() > 0) it.desc = mtitle;
+            }
+        }
+        if(it.images.size() > 0 && it.playUrl.length() == 0) it.type = "images";
+    }
+
+
     /** 调 video-crack v2 并解析 */
     static Item call(Context ctx, String url){
         Item it = new Item();
@@ -603,7 +716,7 @@ public class AggApi {
         HttpURLConnection c = null;
         InputStream in = null;
         try{
-            // 走 MainActivity.openConn，自动套用手机代理（FlClash / 内置代理）
+            // 走 MainActivity.openConn，直连（用户自己的网络）
             c = MainActivity.openConn(ctx, url);
             c.setRequestMethod("GET");
             c.setInstanceFollowRedirects(true);
@@ -662,7 +775,7 @@ public class AggApi {
         if(it.images.size() > 0) sb.append("【图片】").append(it.images.size()).append(" 张\n");
         if(it.playUrl.length() > 0) sb.append("【直链】").append(it.playUrl).append("\n");
         if(it.musicUrl.length() > 0) sb.append("【音乐】").append(it.musicUrl).append("\n");
-        sb.append("【来源】video-crack");
+        sb.append("【来源】").append("video-crack".equals(it.src) ? "video-crack" : it.src);
         return sb.toString();
     }
 
