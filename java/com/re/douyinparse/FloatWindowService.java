@@ -57,6 +57,11 @@ public class FloatWindowService extends Service {
     WindowManager.LayoutParams lp;
     Handler h = new Handler(Looper.getMainLooper());
     long downTs = 0;
+    /** 是否处于贴边收起状态（半透明、贴在左右边缘内侧） */
+    boolean docked = false;
+    /** 贴边在哪一侧：true=右，false=左 */
+    boolean dockRight = true;
+    Runnable snapAnim;
 
 
     /** 悬浮窗开关（用户点击切换；关闭后停止识别，球变灰） */
@@ -201,18 +206,33 @@ public class FloatWindowService extends Service {
             lp.x = sw - dp(46) - dp(6);
             lp.y = dp(160);
             ballTv.setOnTouchListener(new View.OnTouchListener(){
-                float dx, dy; int sx, sy; boolean moved;
+                float dx, dy; int sx, sy; boolean moved; boolean longFired;
+                Runnable longPress = new Runnable(){ public void run(){
+                    if(!moved){
+                        longFired = true;
+                        try{ ballTv.performHapticFeedback(
+                                android.view.HapticFeedbackConstants.LONG_PRESS); }catch(Throwable t){}
+                        openMenu();
+                    }
+                }};
                 @Override public boolean onTouch(View v, MotionEvent e){
                     try{
                         switch(e.getAction()){
                             case MotionEvent.ACTION_DOWN:
+                                h.removeCallbacks(snapAnim);
                                 dx = e.getRawX(); dy = e.getRawY();
-                                sx = lp.x; sy = lp.y; moved = false;
+                                sx = lp.x; sy = lp.y; moved = false; longFired = false;
                                 downTs = System.currentTimeMillis();
+                                ballTv.setAlpha(1f);
+                                // 长按 0.55s 直接弹菜单，不用等松手
+                                h.postDelayed(longPress, 550);
                                 return true;
                             case MotionEvent.ACTION_MOVE:
                                 float mx = e.getRawX() - dx, my = e.getRawY() - dy;
-                                if(Math.abs(mx) > dp(5) || Math.abs(my) > dp(5)) moved = true;
+                                if(Math.abs(mx) > dp(5) || Math.abs(my) > dp(5)){
+                                    if(!moved) h.removeCallbacks(longPress);
+                                    moved = true;
+                                }
                                 if(moved){
                                     lp.x = sx + (int) mx;
                                     lp.y = sy + (int) my;
@@ -220,18 +240,26 @@ public class FloatWindowService extends Service {
                                 }
                                 return true;
                             case MotionEvent.ACTION_UP:
-                                if(!moved){
-                                    // 长按(0.6s)：弹菜单（输入链接/返回应用/关闭悬浮窗）；
-                                    // 单击：交桥接页读剪贴板（放到 ACTION_UP 后再派发，
-                                    // 避免手指还没离开就抢焦点，让点击稳定落下）
+                                h.removeCallbacks(longPress);
+                                if(longFired){
+                                    // 菜单已弹，松手不再触发单击
+                                } else if(!moved){
+                                    // 单击：先从贴边状态滑出，再交桥接页读剪贴板
+                                    // （放到 ACTION_UP 后派发，避免手指还没离开就抢焦点）
+                                    undock();
                                     h.postDelayed(new Runnable(){ public void run(){
-                                        if(System.currentTimeMillis() - downTs > 600){
-                                            openMenu();
-                                        } else {
-                                            grabAndDispatch();
-                                        }
+                                        grabAndDispatch();
                                     }}, 120);
+                                } else {
+                                    // 拖动结束：自动贴到最近的左右边缘
+                                    snapToEdge();
                                 }
+                                return true;
+                            case MotionEvent.ACTION_CANCEL:
+                                // 系统手势抢走触摸（侧边返回等）：也要贴边收尾，
+                                // 否则球会停在半屏外点不到
+                                h.removeCallbacks(longPress);
+                                snapToEdge();
                                 return true;
                         }
                     }catch(Throwable t){}
@@ -241,6 +269,9 @@ public class FloatWindowService extends Service {
             ball = ballTv;
             wm.addView(ballTv, lp);
             updateBall();
+            docked = true;
+            dockRight = true;
+            ballTv.setAlpha(0.55f);
         }catch(Throwable t){
             Log.i(TAG, "ball err " + t);
             // 权限被回收：停掉服务
@@ -255,6 +286,65 @@ public class FloatWindowService extends Service {
         gd.setColor(on ? 0xE6128CFF : 0xE6888888);
         gd.setStroke(dp(1), 0xCCFFFFFF);
         ballTv.setBackground(gd);
+    }
+
+    int screenW(){
+        try{ return wm.getDefaultDisplay().getWidth(); }
+        catch(Throwable t){ return getResources().getDisplayMetrics().widthPixels; }
+    }
+    int screenH(){
+        try{ return wm.getDefaultDisplay().getHeight(); }
+        catch(Throwable t){ return getResources().getDisplayMetrics().heightPixels; }
+    }
+
+    /**
+     * 拖动结束自动贴边：滑到最近的左右边缘。
+     * 关键：贴边位置留 dp(8) 内边距、整球都在屏幕内，不进系统侧边
+     * 返回手势区，否则点击会被手势吃掉，看起来「贴边后点不出来」。
+     */
+    void snapToEdge(){
+        if(ballTv == null || lp == null) return;
+        int size = dp(46);
+        int sw = screenW();
+        dockRight = (lp.x + size / 2) >= sw / 2;
+        int targetX = dockRight ? sw - size - dp(8) : dp(8);
+        int maxY = Math.max(dp(40), screenH() - size - dp(40));
+        int targetY = Math.max(dp(40), Math.min(lp.y, maxY));
+        animateBallTo(targetX, targetY, true);
+    }
+
+    /** 单击贴边球：先滑出到完整可见位置（离边 dp(20)）并恢复不透明。 */
+    void undock(){
+        if(ballTv == null || lp == null) return;
+        ballTv.setAlpha(1f);
+        if(!docked) return;
+        int size = dp(46);
+        int targetX = dockRight ? screenW() - size - dp(20) : dp(20);
+        animateBallTo(targetX, lp.y, false);
+        // 滑出后 3 秒没再操作，自动贴回去
+        h.postDelayed(new Runnable(){ public void run(){
+            if(!docked) snapToEdge();
+        }}, 3000);
+    }
+
+    void animateBallTo(final int targetX, final int targetY, final boolean dockAfter){
+        if(snapAnim != null) h.removeCallbacks(snapAnim);
+        final int startX = lp.x, startY = lp.y;
+        final long startTs = System.currentTimeMillis();
+        snapAnim = new Runnable(){ public void run(){
+            float k = Math.min(1f, (System.currentTimeMillis() - startTs) / 220f);
+            float ease = 1f - (1f - k) * (1f - k);
+            lp.x = startX + (int) ((targetX - startX) * ease);
+            lp.y = startY + (int) ((targetY - startY) * ease);
+            try{ wm.updateViewLayout(ballTv, lp); }catch(Throwable t){}
+            if(k < 1f){
+                h.postDelayed(this, 16);
+            } else {
+                docked = dockAfter;
+                ballTv.setAlpha(docked ? 0.55f : 1f);
+            }
+        }};
+        h.post(snapAnim);
     }
 
     /** 长按悬浮球：在当前应用上方直接弹悬浮面板（不切任务、不切前台）。
