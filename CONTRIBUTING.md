@@ -67,11 +67,10 @@ adb shell am start -n com.re.douyinparse/.MainActivity \
 ## 发布流程
 
 1. 更新 `CHANGELOG.md`（新增 / 变更 / 修复分节）与 App 内 `changelogText()`
-2. 更新 `README.md`（平台列表、功能列表、技术实现表、服务器依赖）
+2. 更新 `README.md`（平台列表、功能列表、技术实现表、纯本地直连与网络要求）
 3. 更新 `version.json`（tag / name / body / apk 链接），APK 文件名从 Manifest 读版本号
 4. 本地 `PLAIN=1 bash build.sh` 产原包留档，`bash build.sh` 产加密包
 5. 加密包装机实测，确认关键日志正常
 6. 按「发布纪律」慢节奏推 Gitee；GitHub 等通知后同样慢节奏补发
-7. 服务器 `/opt/dyparse/version.json` 同步更新（scp + chmod 640）
 
 本项目定位是 **Android 逆向与 WebView 数据提取的技术学习样本**，不是爬虫工具。
