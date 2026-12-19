@@ -137,6 +137,20 @@ public class DyDetail {
         return signed;
     }
 
+    /**
+     * 用模板 query 自带的 uifid 签 secsdk（主页翻页模板来自 WebView 真实请求）。
+     * 与 signPostQuery(query, cookie, true) 的区别：uifid 不从 cookie 取，直接由调用方传入，
+     * 避免 cookie 的 UIFID_TEMP 与请求里 uifid 不一致导致 403。
+     */
+    public static String signPostQueryUifid(String query, String uifid){
+        String aBogus = new ABogusGenerator(UA).getValue(query);
+        String signed = query + "&a_bogus=" + quoteNative(aBogus);
+        if(uifid != null && uifid.length() > 0){
+            signed = signSecsdk(signed, uifid, System.currentTimeMillis() / 1000L);
+        }
+        return signed;
+    }
+
     /** 从 cookie 里取 msToken，没有就伪造 */
     public static String msTokenOf(String cookie){
         String msToken = cookieValue(cookie, "msToken");
@@ -399,6 +413,221 @@ public class DyDetail {
             .compile("/(?:video|note|slides)/(\\d{6,25})")
             .matcher(real);
         return mm.find() ? mm.group(1) : "";
+    }
+
+    // ==================== 评论列表接口（自建直连） ====================
+
+    /** PC web 评论列表端点（与 detail 同一套签名体系） */
+    public static final String API_COMMENT =
+        "https://www.douyin.com/aweme/v1/web/comment/list/";
+    /** PC web 子回复列表端点（query 多 comment_id，其余同评论列表） */
+    public static final String API_COMMENT_REPLY =
+        "https://www.douyin.com/aweme/v1/web/comment/list/reply/";
+
+    /**
+     * 构造评论列表 query（不含 a_bogus）。
+     * 实测 WebView 发的参数形态：aweme_id / cursor / count / item_id / msToken。
+     * channel_id 固定 0，sort_type 0=热门 1=最新。
+     * commentId 非空 = 拉子回复（item_id/aweme_id 填主评论所属作品，comment_id 填主评论 cid）。
+     */
+    public static String buildCommentQuery(String awemeId, long cursor, int count,
+                                           int sortType, String msToken){
+        return buildCommentQuery(awemeId, cursor, count, sortType, msToken, "");
+    }
+
+    public static String buildCommentQuery(String awemeId, long cursor, int count,
+                                           int sortType, String msToken, String commentId){
+        Map<String, String> p = new LinkedHashMap<String, String>();
+        p.put("device_platform", "webapp");
+        p.put("aid", "6383");
+        p.put("channel_id", "0");
+        p.put("sort_type", String.valueOf(sortType));
+        p.put("item_id", awemeId);
+        p.put("aweme_id", awemeId);
+        if(commentId != null && commentId.trim().length() > 0){
+            p.put("comment_id", commentId.trim());
+        }
+        p.put("cursor", String.valueOf(cursor));
+        p.put("count", String.valueOf(count));
+        p.put("version_code", "170400");
+        p.put("version_name", "17.4.0");
+        p.put("cookie_enabled", "true");
+        p.put("screen_width", "1920");
+        p.put("screen_height", "1080");
+        p.put("browser_language", "zh-CN");
+        p.put("browser_platform", "Win32");
+        p.put("browser_name", "Chrome");
+        p.put("browser_version", "131.0.0.0");
+        p.put("browser_online", "true");
+        p.put("engine_name", "Blink");
+        p.put("engine_version", "131.0.0.0");
+        p.put("os_name", "Windows");
+        p.put("os_version", "10");
+        p.put("platform", "PC");
+        p.put("downlink", "10");
+        p.put("effective_type", "4g");
+        p.put("round_trip_time", "50");
+        p.put("msToken", msToken == null ? "" : msToken);
+        return encodeQuery(p);
+    }
+
+    /** 签名评论列表 query：a_bogus（评论接口不强校验 secsdk/uifid） */
+    public static String signCommentQuery(String query){
+        String aBogus = new ABogusGenerator(UA).getValue(query);
+        return query + "&a_bogus=" + quoteNative(aBogus);
+    }
+
+    /**
+     * 直连拉评论列表，带重试。返回原始 JSON 字符串（含 status_code / comments / cursor）。
+     * 调用方需用 WebView 实时 Cookie（msToken/ttwid 会自动刷新）。
+     */
+    public static String fetchCommentList(String awemeId, long cursor, int count,
+                                          int sortType, String cookie, int maxTries){
+        String lastErr = "";
+        for(int i = 0; i < maxTries; i++){
+            try{
+                String msToken = cookieValue(cookie, "msToken");
+                if(msToken.length() == 0) msToken = fakeMsToken();
+                String query = buildCommentQuery(awemeId, cursor, count, sortType, msToken);
+                String signed = signCommentQuery(query);
+                URL u = new URL(API_COMMENT + "?" + signed);
+                HttpURLConnection c = (HttpURLConnection) u.openConnection();
+                c.setRequestMethod("GET");
+                c.setRequestProperty("User-Agent", UA);
+                c.setRequestProperty("Accept", "application/json, text/plain, */*");
+                c.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
+                c.setRequestProperty("Referer", "https://www.douyin.com/video/" + awemeId);
+                String ck = cookie;
+                if(cookieValue(ck, "ttwid").length() == 0){
+                    String tw = registerTtwid();
+                    if(tw.length() > 0){
+                        ck = (ck == null || ck.length() == 0) ? tw : (ck + "; " + tw);
+                    }
+                }
+                if(ck != null && ck.length() > 0) c.setRequestProperty("Cookie", ck);
+                c.setConnectTimeout(12000);
+                c.setReadTimeout(15000);
+                int httpCode = c.getResponseCode();
+                InputStream in = (httpCode >= 200 && httpCode < 400) ? c.getInputStream() : c.getErrorStream();
+                String body = readAll(in);
+                if(body == null || body.length() == 0){
+                    lastErr = "http=" + httpCode + " empty";
+                } else if(body.indexOf("\"comments\"") >= 0 || body.indexOf("status_code") >= 0){
+                    return body;
+                } else {
+                    lastErr = "http=" + httpCode + " body="
+                        + (body.length() > 120 ? body.substring(0, 120) : body);
+                }
+            }catch(Throwable t){
+                lastErr = String.valueOf(t);
+            }
+            try{ Thread.sleep(400 + i * 400); }catch(Throwable t){}
+        }
+        return "{\"status_code\":-1,\"local_err\":\"" + lastErr.replace("\"", "'") + "\"}";
+    }
+
+    // ==================== 子回复 · 蜘蛛 UA 直连（v11，2026-12-14 实测方案） ====================
+
+    /** 蜘蛛 UA 白名单（实测可通，普通 Chrome UA 必被 tarpit 12s 不返回） */
+    static final String[] SPIDER_UAS = {
+        "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+        "Mozilla/5.0 (compatible; Baiduspider/2.0; +http://www.baidu.com/search/spider.html)",
+        "Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)",
+        "Sogou web spider/4.0(+http://www.sogou.com/docs/help/webmasters.htm#07)"
+    };
+
+    /** gzip 魔数 */
+    static boolean isGzip(byte[] d){
+        return d != null && d.length > 2
+            && (d[0] & 0xFF) == 0x1F && (d[1] & 0xFF) == 0x8B;
+    }
+
+    /** gzip 解压 */
+    static String gunzip(byte[] d){
+        try{
+            java.io.ByteArrayInputStream bi = new java.io.ByteArrayInputStream(d);
+            java.util.zip.GZIPInputStream gi = new java.util.zip.GZIPInputStream(bi);
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while((n = gi.read(buf)) > 0) bo.write(buf, 0, n);
+            try{ gi.close(); }catch(Throwable t){}
+            return new String(bo.toByteArray(), "UTF-8");
+        }catch(Throwable t){
+            return "";
+        }
+    }
+
+    /**
+     * 直连拉主评论的子回复（comment/list/reply/ 端点）· 蜘蛛 UA 通道。
+     *
+     * 2026-12-14 实测结论（勿改参数，改了就 tarpit）：
+     *   - UA 必须是蜘蛛白名单：普通 Chrome UA → tarpit 12s；iPhone UA → 200 空；
+     *     带签名 WebView fetch → 200 空或挂起。蜘蛛 UA 是唯一 200+JSON 通道。
+     *   - 参数形态：item_id（非 aweme_id）+ comment_id + cursor + count + item_type=0
+     *   - count 固定 20（50 会 status=0 静默失败）
+     *   - 不带 a_bogus / Cookie / msToken（蜘蛛通道全部不需要）
+     *   - 响应体 gzip 压缩，需按 \x1f\x8b 魔数判断解压
+     *   - 路径必须带尾斜杠 /reply/（/reply → status 0）
+     *   - 失败特性：tarpit = 连接挂起 12s 不返回，所以超时就是失败信号本身
+     *
+     * @param cookie 兼容旧签名保留，蜘蛛通道不用它
+     */
+    public static String fetchReplyList(String awemeId, String commentId, long cursor,
+                                        int count, String cookie, int maxTries){
+        String lastErr = "";
+        int cnt = (count <= 0 || count > 20) ? 20 : count;
+        for(int i = 0; i < maxTries; i++){
+            String ua = SPIDER_UAS[i % SPIDER_UAS.length];
+            HttpURLConnection c = null;
+            try{
+                // 蜘蛛通道极简 query：实测多参数（msToken/version_code 等）不影响，但保持最小集
+                String qs = "item_id=" + awemeId
+                    + "&comment_id=" + commentId
+                    + "&cursor=" + cursor
+                    + "&count=" + cnt
+                    + "&item_type=0";
+                URL u = new URL(API_COMMENT_REPLY + "?" + qs);
+                c = (HttpURLConnection) u.openConnection();
+                c.setRequestMethod("GET");
+                c.setRequestProperty("User-Agent", ua);
+                c.setRequestProperty("Referer", "https://www.douyin.com/");
+                c.setRequestProperty("Accept-Encoding", "gzip, deflate");
+                // 蜘蛛 UA 会被 tarpit：读超时 14s（tarpit 12s+ 余量），超时即换 UA 重试
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(14000);
+                int httpCode = c.getResponseCode();
+                InputStream in = (httpCode >= 200 && httpCode < 400)
+                    ? c.getInputStream() : c.getErrorStream();
+                ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                if(in != null){
+                    while((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                    try{ in.close(); }catch(Throwable t){}
+                }
+                byte[] raw = bo.toByteArray();
+                String body = isGzip(raw) ? gunzip(raw)
+                    : new String(raw, "UTF-8");
+                if(body.indexOf("\"comments\"") >= 0 || body.indexOf("status_code") >= 0){
+                    android.util.Log.i("DYP", "DYRPL_SPIDER_OK ua=" + ua.substring(0, 30)
+                        + " http=" + httpCode + " len=" + body.length());
+                    return body;
+                }
+                lastErr = "第" + (i + 1) + "次 http=" + httpCode + " len=" + raw.length
+                    + " body=" + (body.length() > 100 ? body.substring(0, 100) : body);
+                android.util.Log.i("DYP", "DYRPL_SPIDER " + lastErr);
+            }catch(Throwable t){
+                // SocketTimeoutException = 被 tarpit（12s 挂起），是预期失败形态
+                boolean tarpit = t instanceof java.net.SocketTimeoutException;
+                lastErr = "第" + (i + 1) + "次[" + ua.substring(11, 20) + "] "
+                    + (tarpit ? "tarpit超时(12s不返回=UA被拉黑)" : t.getClass().getSimpleName());
+                android.util.Log.i("DYP", "DYRPL_SPIDER " + lastErr);
+            }finally{
+                try{ if(c != null) c.disconnect(); }catch(Throwable t){}
+            }
+        }
+        return "{\"status_code\":-1,\"local_err\":\"" + lastErr.replace("\"", "'") + "\"}";
     }
 
     /** cookie 串取单键 */
