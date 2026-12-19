@@ -15,6 +15,9 @@ import java.net.URL;
 public class InnerDownloader {
 
     static final String TAG = "DYP";
+    private static String logAddress(String url){
+        return YtParser.isDirectMedia(url) ? "[YouTube CDN]" : url;
+    }
     // UA 需与 TtParser.MUA 保持一致，否则 TikTok CDN 会 403。
         static final String MUA = "Mozilla/5.0 (Linux; Android 12; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
 
@@ -57,7 +60,10 @@ public class InnerDownloader {
     }
 
     public static boolean fetch(String url, File target, Cb cb, Object ttSessionObj, android.content.Context ctx){
-        // 断点续传 + 重试：大文件（YouTube 4K 等）经服务器中转容易中途断。
+        if(YtParser.isRelay(url)){
+            if(cb != null) cb.onDone(false, null, "旧版 YouTube 中转已停用，请重新解析原链接");
+            return false;
+        }
         // 保留 .part 文件，重连时带 Range 从断点继续。
         // 2026-10 加强：后台被杀/网络抖动导致断流的场景，原来只 3 次且无退避，
         // 现改为最多 6 次 + 递增等待（1/2/3/5/8 秒），配合 .part 能接着下。
@@ -71,7 +77,9 @@ public class InnerDownloader {
             try{ segMark.delete(); }catch(Throwable t){}
         }
         // 先试分片并发（多线程 Range 下载）：只有支持 Range + 文件够大 + 无断点时才用
-        if(!part.exists() || part.length() == 0){
+        // YouTube 临时地址用单连接续传，避免并发分片遇到限流后再次请求。
+        final boolean[] ytStop = YtParser.isDirectMedia(url) ? new boolean[1] : null;
+        if(ytStop == null && (!part.exists() || part.length() == 0)){
             boolean seg = trySegmented(url, target, part, cb, ttSessionObj, ctx);
             if(seg) return true;
         }
@@ -84,8 +92,9 @@ public class InnerDownloader {
                 if(cb != null) cb.onDone(false, null, "已暂停");
                 return false;
             }
-            boolean done = fetchOnce(url, target, part, cb, ttSessionObj, ctx);
+            boolean done = fetchOnce(url, target, part, cb, ttSessionObj, ctx, ytStop);
             if(done) return true;
+            if(ytStop != null && (ytStop[0] || CANCELED.contains(url) || Thread.currentThread().isInterrupted())) return false;
             long kept = part.exists() ? part.length() : 0;
             Log.i(TAG, "IDL_RETRY attempt=" + attempt + "/" + maxAttempt + " keep=" + kept);
             if(cb != null && attempt < maxAttempt){
@@ -95,15 +104,15 @@ public class InnerDownloader {
             if(attempt < maxAttempt){
                 long wait = attempt <= 2 ? attempt * 1000L
                           : (attempt == 3 ? 3000L : (attempt == 4 ? 5000L : 8000L));
-                try{ Thread.sleep(wait); }catch(Throwable t){}
+                try{ Thread.sleep(wait); }catch(InterruptedException t){ Thread.currentThread().interrupt(); return false; }
             }
         }
         // 服务器到期降级：B 站 / IG 中转下载失败 → 解 src/code 参数回退源站直连
-        String fallback = extractFallbackDirect(url);
+        String fallback = ytStop == null ? extractFallbackDirect(url) : null;
         if(fallback != null && !fallback.equals(url)){
             Log.i(TAG, "IDL_FALLBACK_DIRECT " + fallback.substring(0, Math.min(80, fallback.length())));
             try{ if(part.exists()) part.delete(); }catch(Throwable t){}
-            boolean done = fetchOnce(fallback, target, part, cb, ttSessionObj, ctx);
+            boolean done = fetchOnce(fallback, target, part, cb, ttSessionObj, ctx, null);
             if(done) return true;
         }
         // 注意：这里【不删】.part，留给「继续下载」用（下次同一个 URL 会接着下）
@@ -142,6 +151,8 @@ public class InnerDownloader {
         if(url.indexOf("instagram.com") >= 0 || url.indexOf("cdninstagram.com") >= 0) return "https://www.instagram.com/";
         if(url.indexOf("xiaohongshu.com") >= 0 || url.indexOf("xhscdn.com") >= 0
                 || url.indexOf("xhslink") >= 0) return "https://www.xiaohongshu.com/";
+        if(url.indexOf("mmbiz") >= 0 || url.indexOf("qpic.cn") >= 0 || url.indexOf("weixin") >= 0
+                || url.indexOf("wx.qq.com") >= 0) return "https://mp.weixin.qq.com/";
         if(url.indexOf("weibo") >= 0) return "https://weibo.com/";
         if(url.indexOf("v.qq.com") >= 0 || url.indexOf("tc.qq.com") >= 0) return "https://v.qq.com/";
         if(url.indexOf("weishi") >= 0) return "https://weishi.qq.com/";
@@ -175,10 +186,6 @@ public class InnerDownloader {
                     String ck = BiliParser.biliCookie();
                     if(ck.length() > 0) probe.setRequestProperty("Cookie", ck);
                 }
-                // 服务器中转：探测也必须带 HMAC 鉴权，否则 401
-                if(isApi){
-                    try{ SrvClient.sign(probe, url); }catch(Throwable t){}
-                }
                 probe.setRequestProperty("Range", "bytes=0-0");
             }
             probe.setConnectTimeout(15000);
@@ -193,7 +200,7 @@ public class InnerDownloader {
                 total = Long.parseLong(cr.substring(cr.lastIndexOf('/') + 1).trim());
             }
         }catch(Throwable t){
-            Log.i(TAG, "IDL_SEG_PROBE_ERR " + t);
+            Log.i(TAG, "IDL_SEG_PROBE_ERR " + t.getClass().getSimpleName());
             return false;
         }finally{
             try{ if(probe != null) probe.disconnect(); }catch(Throwable t){}
@@ -269,13 +276,12 @@ public class InnerDownloader {
                             c.setConnectTimeout(20000);
                             c.setReadTimeout(120000);
                             c.setRequestProperty("Referer", segReferer(url));
-                            if(isBili2){
-                                String ck = BiliParser.biliCookie();
-                                if(ck.length() > 0) c.setRequestProperty("Cookie", ck);
-                            }
-                            if(isApi2){
-                                try{ SrvClient.sign(c, url); }catch(Throwable t){}
-                            }
+if(isBili2){
+                                 String ck = BiliParser.biliCookie();
+                                 if(ck.length() > 0) c.setRequestProperty("Cookie", ck);
+                             }
+                             if(isApi2){
+                             }
                         }
                         int code = c.getResponseCode();
                         if(code != 206 && code != 200){
@@ -312,7 +318,7 @@ public class InnerDownloader {
                         }
                         return true;
                     }catch(Throwable t){
-                        Log.i(TAG, "IDL_SEG_PART_ERR [" + fFrom + "-" + fTo + "] " + t);
+                        Log.i(TAG, "IDL_SEG_PART_ERR [" + fFrom + "-" + fTo + "] " + t.getClass().getSimpleName());
                         failed.set(true);
                         return false;
                     }finally{
@@ -360,7 +366,7 @@ public class InnerDownloader {
         }
     }
 
-    /** 服务器中转 URL → 源站直链（/api/bili/dl?src=xxx → 解 xxx；/api/ins/dl → IG /media/ 端点） */
+    /** 旧版中转 URL → 源站直链（兼容旧下载任务）（/api/bili/dl?src=xxx → 解 xxx；/api/ins/dl → IG /media/ 端点） */
     static String extractFallbackDirect(String url){
         try{
             if(url == null) return null;
@@ -388,10 +394,10 @@ public class InnerDownloader {
     }
 
     private static boolean fetchOnce(String url, File target, File part, Cb cb,
-                                     Object ttSessionObj, android.content.Context ctx){
+                                     Object ttSessionObj, android.content.Context ctx, boolean[] ytStop){
         // 抖音 playwm（带水印接口）已大量废弃，直接 403。
         // 换成 play 接口再试；真正的无水印直链应该在解析阶段就取 play_addr.url_list[0]。
-        if(url != null && url.indexOf("/aweme/v1/playwm/") > 0){
+        if(ytStop == null && url != null && url.indexOf("/aweme/v1/playwm/") > 0){
             String fixed = url.replace("/aweme/v1/playwm/", "/aweme/v1/play/");
             Log.i(TAG, "IDL_FIX_PLAYXM -> " + fixed.substring(0, Math.min(90, fixed.length())));
             url = fixed;
@@ -416,7 +422,13 @@ public class InnerDownloader {
 
             boolean tt = ttSessionObj instanceof TtParser.Session
                       && TtParser.isTtUrl(url);
-            if(tt){
+            if(ytStop != null){
+                c = MainActivity.openConn(ctx, url);
+                YtMediaCheck.configure(c);
+                c.setConnectTimeout(20000);
+                c.setReadTimeout(90000);
+                if(resumeFrom > 0) c.setRequestProperty("Range", "bytes=" + resumeFrom + "-");
+            }else if(tt){
                 // TikTok：交给 TtParser 做分流（内部已处理 cookie 和代理切换）
                 c = TtParser.openDownload(ctx, url, (TtParser.Session) ttSessionObj);
                 if(c == null){
@@ -426,86 +438,50 @@ public class InnerDownloader {
                     return false;
                 }
             } else {
-                // 内置服务器分发（自更新 APK）：走 SrvClient 的 TLS pin + HMAC
-                // 但下载中转（bili/x/yt/link dl）强制 8080 HTTP 直连：
-                // 真机 SrvClient 会把内置地址转 HTTPS 8443，而华为云安全组只放行 8080。
-                if(SrvClient.isBuiltin(url)
-                        && url.indexOf("/api/bili/dl") < 0
-                        && url.indexOf("/api/x/dl") < 0
-                        && url.indexOf("/api/yt/file") < 0
-                        && url.indexOf("/api/link/dl") < 0
-                        && url.indexOf("/api/ins/dl") < 0){
-                    c = SrvClient.open(url, null);
-                    SrvClient.sign(c, url);
-                    c.setInstanceFollowRedirects(true);
-                    c.setRequestProperty("User-Agent", MUA);
-                    c.setConnectTimeout(15000);
-                    c.setReadTimeout(60000);
-                    c.connect();
-                } else {
-                    // 普通下载：跟随系统代理。
-                    // 海外 CDN 被墙时由「内置代理」开关决定是否走服务器中转（URL 已经是中转地址），
-                    // 用户自己挂的代理 / TUN 由系统接管 —— 所以这里不能写 NO_PROXY，
-                    // 否则等于显式绕过 TUN，FlClash 之类的 VPN 代理就失效了。
-                    java.net.Proxy px = null;
-                    c = (HttpURLConnection) new URL(url).openConnection();
-                    // 服务器中转：必须带 HMAC 鉴权（AUTH_PREFIXES 保护 /api/），
-                    // 用 SrvClient.sign 加头但不走它的 open（避免转 HTTPS 8443）。
-                    if(url.indexOf("/api/ins/dl") >= 0 || url.indexOf("/api/bili/dl") >= 0
-                            || url.indexOf("/api/x/dl") >= 0 || url.indexOf("/api/yt/file") >= 0
-                            || url.indexOf("/api/link/dl") >= 0){
-                        try{ SrvClient.sign(c, url); }catch(Throwable t){}
-                    }
-                    c.setInstanceFollowRedirects(true);
-                    boolean isBili = url.indexOf("bilivideo.com") >= 0 || url.indexOf("bilibili.com") >= 0;
-                    c.setRequestProperty("User-Agent", isBili ? BiliParser.UA_DESKTOP : MUA);
-                    String ref = "https://www.douyin.com/";
-                    if(url.indexOf("tiktok") >= 0 || url.indexOf("tiktokcdn") >= 0) ref = "https://www.tiktok.com/";
-                    else if(KsParser.isKsUrl(url)) ref = "https://www.kuaishou.com/";
-                    else if(MainActivity.isXDomain(url)) ref = "https://x.com/";
-                    else if(url.indexOf("googlevideo.com") >= 0) ref = "https://www.youtube.com/";
-                    else if(isBili) ref = "https://www.bilibili.com/";
-                    else if(url.indexOf("/api/ins/dl") >= 0) ref = "https://www.instagram.com/";
-                    // 小红书：ci.xiaohongshu.com / sns-webpic / sns-video-hw 等 CDN
-                    // 之前落到默认的 douyin.com Referer，CDN 直接判盗链返回 403，
-                    // 表现就是「解析出 7 张图但全部下载失败」——v2.1.6 修复。
-                    else if(url.indexOf("xiaohongshu.com") >= 0 || url.indexOf("xhscdn.com") >= 0
-                            || url.indexOf("xhslink") >= 0) ref = "https://www.xiaohongshu.com/";
-                    c.setRequestProperty("Referer", ref);
-                    // B 站 CDN 必须带 buvid3，否则 403
-                    if(isBili){
-                        String ck = BiliParser.biliCookie();
-                        if(ck.length() > 0) c.setRequestProperty("Cookie", ck);
-                    }
-                    // 断点续传：带 Range 从 .part 大小继续
-                    if(resumeFrom > 0) c.setRequestProperty("Range", "bytes=" + resumeFrom + "-");
-                    // X/YT 中转地址（服务器在回源大视频，可能 1-2 分钟才出首字节）
-                    if(url.indexOf("/api/x/dl") >= 0 || url.indexOf("/api/yt/file") >= 0){
-                        c.setConnectTimeout(30000);
-                        c.setReadTimeout(300000);
-                    } else {
-                        // 普通 CDN：
-                        // - 连接 20 秒（弱网抖动留余量）
-                        // - 读 90 秒（后台时系统会限流，30 秒太容易在慢速时被掐断）
-                        c.setConnectTimeout(20000);
-                        c.setReadTimeout(90000);
-                    }
-                    c.connect();
+                // 普通下载：直连（用户自己的代理/TUN 由系统接管）
+                c = (HttpURLConnection) new URL(url).openConnection();
+                c.setInstanceFollowRedirects(true);
+                boolean isBili = url.indexOf("bilivideo.com") >= 0 || url.indexOf("bilibili.com") >= 0;
+                c.setRequestProperty("User-Agent", isBili ? BiliParser.UA_DESKTOP : MUA);
+                String ref = "https://www.douyin.com/";
+                if(url.indexOf("tiktok") >= 0 || url.indexOf("tiktokcdn") >= 0) ref = "https://www.tiktok.com/";
+                else if(KsParser.isKsUrl(url)) ref = "https://www.kuaishou.com/";
+                else if(MainActivity.isXDomain(url)) ref = "https://x.com/";
+                else if(url.indexOf("googlevideo.com") >= 0) ref = "https://www.youtube.com/";
+                else if(isBili) ref = "https://www.bilibili.com/";
+                else if(url.indexOf("instagram") >= 0) ref = "https://www.instagram.com/";
+                else if(url.indexOf("xiaohongshu.com") >= 0 || url.indexOf("xhscdn.com") >= 0
+                        || url.indexOf("xhslink") >= 0) ref = "https://www.xiaohongshu.com/";
+                else if(url.indexOf("mmbiz") >= 0 || url.indexOf("qpic.cn") >= 0 || url.indexOf("weixin") >= 0
+                        || url.indexOf("wx.qq.com") >= 0) ref = "https://mp.weixin.qq.com/";
+                c.setRequestProperty("Referer", ref);
+                if(isBili){
+                    String ck = BiliParser.biliCookie();
+                    if(ck.length() > 0) c.setRequestProperty("Cookie", ck);
                 }
+                if(resumeFrom > 0) c.setRequestProperty("Range", "bytes=" + resumeFrom + "-");
+                c.setConnectTimeout(20000);
+                c.setReadTimeout(90000);
+                c.connect();
             }
 
             int code = c.getResponseCode();
             // 206 = 续传成功；200 = 服务器忽略 Range，从头下
             if(code != 200 && code != 206){
-                Log.i(TAG, "IDL_HTTP " + code + " " + url);
+                Log.i(TAG, "IDL_HTTP " + code + " " + logAddress(url));
                 msg = "HTTP " + code;
+                if(ytStop != null && code >= 300 && code < 500){
+                    ytStop[0] = true;
+                    if(cb != null) cb.onDone(false,null,msg + (code==429 ? "，请稍后重试" : "，请重新解析视频"));
+                    return false;
+                }
                 String why;
                 if(code == 403) why = "直链被 CDN 拒绝（通常是直链过期或需要代理）";
                 else if(code == 404) why = "文件不存在（直链已过期，需要重新解析）";
-                else if(code >= 500) why = "对方服务器出错或中转服务器回源失败";
+                else if(code >= 500) why = "对方服务器出错";
                 else why = "服务器返回了非预期的状态码";
                 DiagLog.e(DiagLog.M_DOWNLOAD, "下载失败 | HTTP " + code + " | " + why
-                    + "\n  目标地址: " + url
+                    + "\n  目标地址: " + logAddress(url)
                     + "\n  保存路径: " + target.getAbsolutePath()
                     + "\n  续传起点: " + resumeFrom
                     + "\n  建议: 重新解析一次再试；若反复出现请把这段日志发给我们",
@@ -537,15 +513,16 @@ public class InnerDownloader {
                 boolean wantAudio = tname.endsWith(".mp3") || tname.endsWith(".m4a")
                         || tname.endsWith(".aac") || tname.endsWith(".ogg")
                         || tname.endsWith(".opus") || tname.endsWith(".flac")
-                        || tname.endsWith(".wav") || tname.endsWith(".audio");
+                        || tname.endsWith(".wav") || tname.endsWith(".audio")
+                        || (ytStop!=null && tname.endsWith(".webm"));
                 if(isAudio && !wantAudio){
-                    Log.i(TAG, "IDL_AUDIO_NOT_VIDEO ctype=" + ctype + " url=" + url);
+                    Log.i(TAG, "IDL_AUDIO_NOT_VIDEO ctype=" + ctype + " url=" + logAddress(url));
                     try{ c.disconnect(); }catch(Throwable t){}
                     try{ if(part.exists()) part.delete(); }catch(Throwable t){}
                     return false;
                 }
                 if(lc.indexOf("text/html") >= 0 || lc.indexOf("application/json") >= 0){
-                    Log.i(TAG, "IDL_NOT_MEDIA ctype=" + ctype + " url=" + url);
+                    Log.i(TAG, "IDL_NOT_MEDIA ctype=" + ctype + " url=" + logAddress(url));
                     try{ if(part.exists()) part.delete(); }catch(Throwable t){}
                     msg = "对方返回的是网页/JSON，不是媒体文件（直链可能已失效）";
                     if(cb != null) cb.onDone(false, null, msg);
@@ -561,6 +538,14 @@ public class InnerDownloader {
                 }
             }
 
+            if(ytStop != null){
+                total = YtMediaCheck.downloadSize(code,resumeFrom,c.getHeaderField("Content-Range"),c.getHeaderField("Content-Length"));
+                if(total == -2){
+                    ytStop[0] = true;
+                    if(cb != null) cb.onDone(false,null,"下载区间或长度不匹配，请重新解析");
+                    return false;
+                }
+            }
             in = c.getInputStream();
             // 写 .part：有断点就追加，否则覆盖
             try{
@@ -612,6 +597,19 @@ public class InnerDownloader {
             out.close(); out = null;
             in.close(); in = null;
 
+            if(ytStop != null){
+                if(got <= resumeFrom || (total > 0 && total != got) || part.length() != got){
+                    if(cb != null) cb.onDone(false,null,"媒体文件未下载完整");
+                    return false;
+                }
+                if(CANCELED.contains(url) || target.exists() || !part.renameTo(target) || target.length() != got){
+                    ytStop[0] = true;
+                    if(cb != null) cb.onDone(false,null,"未能保存媒体文件");
+                    return false;
+                }
+                if(cb != null){ cb.onProgress(got,got); cb.onDone(true,target,"媒体接收完成"); }
+                return true;
+            }
             ok = got > 0;
             if(cb != null) cb.onProgress(got, total > 0 ? total : got);
             Log.i(TAG, "IDL ok " + got + "/" + total + " -> " + target.getName());
@@ -624,6 +622,11 @@ public class InnerDownloader {
             }
 
         }catch(Throwable t){
+            if(YtParser.isDirectMedia(url)){
+                Log.i(TAG, "IDL_YT_ERR " + t.getClass().getSimpleName());
+                if(cb != null) cb.onDone(false, null, "视频读取失败，请重新解析");
+                return false;
+            }
             Log.i(TAG, "IDL_ERR " + t);
             msg = "" + t;
             String reason = String.valueOf(t);
@@ -646,7 +649,7 @@ public class InnerDownloader {
             StringBuilder sb = new StringBuilder();
             sb.append("下载失败 | ").append(hint)
               .append("\n  保存路径: ").append(target.getAbsolutePath())
-              .append("\n  目标地址: ").append(url)
+              .append("\n  目标地址: ").append(logAddress(url))
               .append("\n  已下载字节: ").append(resumeFrom);
             DiagLog.e(DiagLog.M_DOWNLOAD, sb.toString(), t);
             // 保留 .part：下次重试带 Range 续传，不再从头下
@@ -771,7 +774,7 @@ public class InnerDownloader {
             else len = uc.getContentLength();
             return len > 0 ? len : -1;
         }catch(Throwable t){
-            Log.i("DYP", "PROBE_RANGE_ERR " + t);
+            Log.i("DYP", "PROBE_RANGE_ERR " + (YtParser.isDirectMedia(url) ? t.getClass().getSimpleName() : t));
             return -1;
         }finally{
             try{ if(uc != null) uc.disconnect(); }catch(Throwable t){}
