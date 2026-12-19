@@ -49,13 +49,21 @@ public class ScopedStore {
         if(ctx == null || src == null || !src.exists()) return null;
         OutputStream os = null;
         try{
-            String rel = Environment.DIRECTORY_DOWNLOADS + "/DYParse";
+            String mime0 = mimeOf(name);
+            String base = mime0.startsWith("video/") ? Environment.DIRECTORY_MOVIES
+                    : mime0.startsWith("image/") ? Environment.DIRECTORY_PICTURES
+                    : Environment.DIRECTORY_DOWNLOADS;
+            String rel = base + "/DYParse";
             if(subDir != null && subDir.length() > 0) rel = rel + "/" + subDir;
 
             ContentResolver cr = ctx.getContentResolver();
             ContentValues v = new ContentValues();
             v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
             v.put(MediaStore.MediaColumns.MIME_TYPE, mimeOf(name));
+            long nowMs = System.currentTimeMillis();
+            v.put(MediaStore.MediaColumns.DATE_ADDED, nowMs / 1000);
+            v.put(MediaStore.MediaColumns.DATE_MODIFIED, nowMs / 1000);
+            try{ v.put("datetaken", nowMs); }catch(Throwable t){}
             if(Build.VERSION.SDK_INT >= 29){
                 v.put(MediaStore.MediaColumns.RELATIVE_PATH, rel);
                 v.put(MediaStore.MediaColumns.IS_PENDING, 1);
@@ -68,9 +76,20 @@ public class ScopedStore {
                 v.put(MediaStore.MediaColumns.DATA, new File(dir, name).getAbsolutePath());
             }
 
-            Uri collection = Build.VERSION.SDK_INT >= 29
-                    ? MediaStore.Downloads.EXTERNAL_CONTENT_URI
-                    : MediaStore.Files.getContentUri("external");
+            // 按类型进视频/图片/音频集合，相册才能显示（Downloads 集合相册不收）
+            String mime = mimeOf(name);
+            Uri collection;
+            if(Build.VERSION.SDK_INT < 29){
+                collection = MediaStore.Files.getContentUri("external");
+            } else if(mime.startsWith("video/")){
+                collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
+            } else if(mime.startsWith("image/")){
+                collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+            } else if(mime.startsWith("audio/")){
+                collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+            } else {
+                collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+            }
             Uri uri = cr.insert(collection, v);
             if(uri == null){
                 android.util.Log.i(TAG, "SCOPED_INSERT_NULL name=" + name);
