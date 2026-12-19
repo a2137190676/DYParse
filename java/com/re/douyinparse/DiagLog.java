@@ -263,6 +263,7 @@ public class DiagLog {
 
     static void write(File f, int level, String mod, String msg){
         if(f == null) return;
+        msg = DypLog.scrubMedia(msg);
         synchronized(LOCK){
             try{
                 long now = System.currentTimeMillis();
