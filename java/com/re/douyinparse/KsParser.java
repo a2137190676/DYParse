@@ -59,6 +59,7 @@ public class KsParser {
         /** 是否来自合集分享（subBiz=KS_HEJI_SHARE）：只能拿到被分享那一集 */
         public boolean isHeji = false;
         public final List<String> images = new ArrayList<String>();   // 图集
+        public final java.util.List<String[]> gears = new java.util.ArrayList<String[]>();
 
         public boolean hasVideo(){ return playUrl != null && playUrl.length() > 0; }
         public boolean hasImages(){ return !images.isEmpty(); }
@@ -106,6 +107,19 @@ public class KsParser {
             if(musicUrl != null && musicUrl.length() > 0){
                 kv(b, "i_bgm", musicUrl);
                 if(musicTitle != null && musicTitle.length() > 0) kv(b, "i_bgmTitle", musicTitle);
+            }
+            if(gears.size() > 1){
+                StringBuilder g = new StringBuilder("[");
+                for(int i = 0; i < gears.size(); i++){
+                    String[] gg = gears.get(i);
+                    if(i > 0) g.append(",");
+                    g.append("{\"g\":\"").append(esc(gg[0])).append("\",");
+                    g.append("\"q\":0,\"br\":0,\"hdr\":0,\"hevc\":0,");
+                    g.append("\"w\":").append(gg[2]).append(",\"h\":").append(gg[3])
+                     .append(",\"fps\":0,\"u\":\"").append(esc(gg[1])).append("\"}");
+                }
+                g.append("]");
+                kv(b, "i_gears", g.toString());
             }
             kv(b, "i_platform", "快手");
             StringBuilder st = new StringBuilder();
@@ -344,6 +358,7 @@ public class KsParser {
 
         // 视频直链（多 CDN，取第一个）
         v.playUrl = firstUrlOf(photo.get("mainMvUrls"));
+        extractKsGears(photo, v);
         // 封面
         v.coverUrl = firstUrlOf(photo.get("coverUrls"));
         if(v.coverUrl.length() == 0) v.coverUrl = firstUrlOf(photo.get("webpCoverUrls"));
@@ -395,6 +410,41 @@ public class KsParser {
         Log.i(TAG, "KS_PHOTO id=" + v.photoId + " type=" + photoType
                 + " video=" + (v.hasVideo() ? "1" : "0") + " imgs=" + v.images.size()
                 + " music=" + (v.musicUrl.length() > 0 ? "1" : "0"));
+    }
+
+
+    /** 快手 manifest 多档提取 */
+    static void extractKsGears(java.util.Map photo, KsVideo v){
+        try{
+            Object mf = photo.get("manifest");
+            java.util.List reps = new java.util.ArrayList();
+            collectReps(mf, reps);
+            for(Object o : reps){
+                if(!(o instanceof java.util.Map)) continue;
+                java.util.Map r = (java.util.Map) o;
+                String u = s(r.get("url"));
+                if(!u.startsWith("http")) u = firstUrlOf(r.get("backupUrls"));
+                if(!u.startsWith("http")) continue;
+                long gw = l(r.get("width")), gh = l(r.get("height"));
+                String label = (gw > 0 && gh > 0) ? Math.min(gw, gh) + "P"
+                        : s(r.get("qualityLabel"));
+                if(label.length() == 0) label = "档位" + (v.gears.size() + 1);
+                boolean dup = false;
+                for(String[] ex : v.gears) if(ex[1].equals(u)) dup = true;
+                if(!dup) v.gears.add(new String[]{label, u,
+                        String.valueOf(gw), String.valueOf(gh)});
+            }
+        }catch(Throwable t){}
+    }
+    static void collectReps(Object o, java.util.List out){
+        if(o instanceof java.util.Map){
+            java.util.Map m = (java.util.Map) o;
+            Object reps = m.get("representation");
+            if(reps instanceof java.util.List) out.addAll((java.util.List) reps);
+            for(Object val : m.values()) collectReps(val, out);
+        } else if(o instanceof java.util.List){
+            for(Object val : (java.util.List) o) collectReps(val, out);
+        }
     }
 
     /** 递归找作品节点：有 photoId，且带 mainMvUrls / manifest / atlas / ext_params 之一 */
