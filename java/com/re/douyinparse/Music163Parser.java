@@ -151,8 +151,10 @@ public class Music163Parser {
         String s = input.trim();
         if(s.length() == 0) return false;
         if(isMusic163Url(s)) return true;
-        // 纯数字 ID（6 位以上，避免误吃普通文字）
-        if(s.matches("\\d{6,}")) return true;
+        // 纯数字 ID（10~14 位）。网易云歌曲 ID 实际都是 10 位左右；
+        // 5~9 位是酷我，9~11 位可能是 Apple，15 位以上是汽水/抖音，
+        // 不能误吃，留给对应平台解析器。
+        if(s.matches("\\d{10,14}")) return true;
         return false;
     }
 
@@ -524,45 +526,91 @@ public class Music163Parser {
     }
 
     // ---------------- 直链 ----------------
+    // v2.1.9 换源：旧源 gdstudio（error 521 挂死）与 i-meto（只剩 128k）废弃，
+    // 改走残像 API /api/wymusic（br 支持 master/lossless/hires/exhigh/standard）。
+    static final String WY_API = "https://api.cxzja.cn/api/wymusic";
+    /** 音质档（br → 标签），按优到差；实际可用档以接口返回为准 */
+    static final String[][] WY_BRS = {
+        {"jymaster",  "超清母带"},      // 臻音全景声/超清母带（实测独立可用）
+        {"sky",       "臻音全景声"},    // 沉浸环绕声（实测独立可用）
+        {"dolby",     "沉浸环绕声"},    // 杜比全景（实测独立可用）
+        {"lossless",  "无损 FLAC"},
+        {"hires",     "高解析度无损"},
+        {"exhigh",    "极高 320K"},
+        {"standard",  "标准 128K"}
+    };
+
     static void fillAudio(Song sg, String id){
-        // 音质优先级（按 App 内置播放器兼容性排序）：
-        //   320 -> 192 -> 128  （MP3，播放器能解码，默认首选）
-        //   999                （无损 FLAC，仅在前三者都没有时才用；
-        //                       ExoPlayer 部分机型/内核不支持 FLAC 解码，
-        //                       所以不作为默认，避免出现「解码失败」）
-        String[] brs = new String[]{"320", "192", "128", "999"};
-        // 逐档收集：每档成功都记进 tracks；默认（playUrl）固定留在第一档成功的 MP3
+        // 逐档收集：每档成功都记进 tracks；默认（playUrl）固定留在第一档成功
         String firstUrl = "";
         String firstBr = "";
-        for(int i = 0; i < brs.length; i++){
-            Song tmp = new Song();
-            tmp.id = id;
-            if(tryGds(tmp, id, brs[i])){
-                String label = "999".equals(brs[i]) ? "无损 FLAC" : brs[i] + "kbps MP3";
-                boolean dup = false;
-                for(String[] t : sg.tracks){
-                    if(label.equals(t[0]) && tmp.playUrl.equals(t[1])){ dup = true; break; }
-                }
-                if(!dup) sg.tracks.add(new String[]{ label, tmp.playUrl });
-                if(firstUrl.length() == 0){
-                    firstUrl = tmp.playUrl;
-                    firstBr = brs[i];
-                }
+        for(int i = 0; i < WY_BRS.length; i++){
+            String u = tryWymusic(id, WY_BRS[i][0]);
+            if(u == null || u.length() < 8) continue;
+            String fmt = u.toLowerCase().contains(".flac") ? "flac" : "mp3";
+            boolean dup = false;
+            for(String[] t : sg.tracks){
+                if(u.equals(t[1])){ dup = true; break; }
+            }
+            if(!dup) sg.tracks.add(new String[]{ WY_BRS[i][1], u, fmt });
+            if(firstUrl.length() == 0){
+                firstUrl = u;
+                firstBr = WY_BRS[i][0];
             }
         }
         if(firstUrl.length() > 0){
             sg.playUrl = firstUrl;
             sg.playBr = firstBr;
+            sg.src = "wymusic";
+            Log.i(TAG, "M163_WY_OK n=" + sg.tracks.size() + " br=" + firstBr);
             return;
         }
-        Log.i(TAG, "M163_GDS_EMPTY id=" + id);
-        // 备源 i-meto：两步（拿 detail 里的签名 url，再拉流）
+        Log.i(TAG, "M163_WY_EMPTY id=" + id);
+        // 兜底旧源 i-meto（可能只剩 128k，聊胜于无）
         if(tryMeto(sg, id)){
             String label = brLabel(sg.playBr);
-            sg.tracks.add(new String[]{ label, sg.playUrl });
+            sg.tracks.add(new String[]{ label, sg.playUrl, "mp3" });
             return;
         }
         Log.i(TAG, "M163_ALL_EMPTY id=" + id);
+    }
+
+    /** 残像 wymusic：id + br → 播放直链；失败返回空串 */
+    static String tryWymusic(String id, String br){
+        HttpURLConnection c = null;
+        InputStream in = null;
+        try{
+            String full = WY_API
+                + "?token=" + URLEncoder.encode(CxzMusicSecret.key(), "UTF-8")
+                + "&id=" + URLEncoder.encode(id, "UTF-8")
+                + "&br=" + URLEncoder.encode(br, "UTF-8");
+            c = (HttpURLConnection) new URL(full).openConnection();
+            c.setRequestMethod("GET");
+            c.setInstanceFollowRedirects(true);
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(20000);
+            c.setRequestProperty("User-Agent", UA);
+            c.setRequestProperty("Accept", "application/json, text/plain, */*");
+            int code = c.getResponseCode();
+            in = (code >= 200 && code < 300) ? c.getInputStream() : c.getErrorStream();
+            if(in == null) return "";
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            String body = new String(bo.toByteArray(), "UTF-8");
+            JSONObject j = new JSONObject(body);
+            if(j.optInt("code", -1) != 200) return "";
+            Object dO = j.opt("data");
+            if(!(dO instanceof JSONObject)) return "";
+            JSONObject d = (JSONObject) dO;
+            return d.optString("url", "");
+        }catch(Throwable t){
+            return "";
+        }finally{
+            try{ if(in != null) in.close(); }catch(Throwable t){}
+            try{ if(c != null) c.disconnect(); }catch(Throwable t){}
+        }
     }
 
     /** 码率代号 → 音质标签 */
@@ -804,10 +852,18 @@ public class Music163Parser {
         if(sg.durationMs > 0) sb.append("时长：").append(sg.durationText()).append("\n");
 
         String q = sg.playBr;
-        if("797".equals(q) || "999".equals(q)) q = "无损 FLAC（含 flac 格式，若播放器不支持请用「转MP3」）";
-        else if(q.length() > 0) q = q + "kbps MP3";
-        if(q.length() > 0){
-            sb.append("音质：").append(q);
+        if(q != null && q.length() > 0){
+            String ql = "";
+            if("jymaster".equals(q)) ql = "超清母带";
+            else if("sky".equals(q)) ql = "臻音全景声";
+            else if("dolby".equals(q)) ql = "沉浸环绕声";
+            else if("lossless".equals(q)) ql = "无损 FLAC";
+            else if("hires".equals(q)) ql = "高解析度无损";
+            else if("exhigh".equals(q)) ql = "极高 320K";
+            else if("standard".equals(q)) ql = "标准 128K";
+            else if("797".equals(q) || "999".equals(q)) ql = "无损 FLAC（若播放器不支持请用「转MP3」）";
+            else ql = q + "kbps MP3";
+            sb.append("音质：").append(ql);
             if(sg.playSize > 0){
                 sb.append("（").append(String.format("%.1f MB", sg.playSize / 1048576.0)).append("）");
             }
@@ -851,7 +907,11 @@ public class Music163Parser {
     public static String fileName(Song sg){
         if(sg == null || !sg.ok) return "music163.mp3";
         String ext = "mp3";
-        if("797".equals(sg.playBr) || "999".equals(sg.playBr)) ext = "flac";
+        String br = sg.playBr;
+        if("jymaster".equals(br) || "lossless".equals(br) || "hires".equals(br)
+                || "sky".equals(br) || "dolby".equals(br)
+                || "797".equals(br) || "999".equals(br)) ext = "flac";
+        else if(sg.playUrl != null && sg.playUrl.toLowerCase().contains(".flac")) ext = "flac";
         String safe = (sg.artist.length() > 0 ? sg.artist + " - " : "") + sg.name;
         safe = safe.replaceAll("[\\\\/:*?\"<>|]", "_");
         if(safe.length() > 80) safe = safe.substring(0, 80);
