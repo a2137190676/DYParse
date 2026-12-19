@@ -106,7 +106,12 @@ public class YtJsSolver {
                 + "for(var i=0;i<roots.length;i++){var R=roots[i];if(!R)continue;"
                 + "  try{"
                 + "    if(R.zs){var o=new R.zs(raw,true);var n=o.get('n');"
-                + "      if(n){out=raw.replace(/\\/n\\/[^/]+/,'/n/'+n);}"
+                + "      if(n){"
+                // v2.2：InnerTube 直链的 n 是 query 参数（&n=XXX），
+                // 旧逻辑只处理路径段 /n/XXX，会漏掉 query 形式 → 403
+                + "        if(raw.indexOf('&n=')>=0){out=raw.replace(/([?&]n=)[^&]+/,'$1'+n);}"
+                + "        else{out=raw.replace(/\\/n\\/[^/]+/,'/n/'+n);}"
+                + "      }"
                 + "    }"
                 + "  }catch(e){}"
                 + "  if(out)break;"
@@ -122,10 +127,10 @@ public class YtJsSolver {
     public static String extractJsonObject(String html, String marker) {
         if (html == null) return null;
         try {
-            int i = html.indexOf(marker);
-            if (i < 0) return null;
-            i = html.indexOf('{', i);
-            if (i < 0) return null;
+            java.util.regex.Matcher assignment = Pattern.compile("\\b" + Pattern.quote(marker)
+                    + "(?:[\"']\\s*\\]?)?\\s*[:=]\\s*\\{").matcher(html);
+            if (!assignment.find()) return null;
+            int i = assignment.end() - 1;
             int depth = 0;
             boolean inq = false, esc = false;
             for (int k = i; k < html.length(); k++) {
@@ -148,187 +153,11 @@ public class YtJsSolver {
         return null;
     }
 
-    /** 取 JSON 里 "key":"value" 的字符串值 */
-    public static String jgetStr(String json, String key) {
-        if (json == null) return "";
-        try {
-            int p = json.indexOf("\"" + key + "\"");
-            if (p < 0) return "";
-            int c = json.indexOf(':', p + key.length() + 2);
-            if (c < 0) return "";
-            int i = c + 1;
-            while (i < json.length() && Character.isWhitespace(json.charAt(i))) i++;
-            if (i >= json.length() || json.charAt(i) != '"') return "";
-            StringBuilder b = new StringBuilder();
-            i++;
-            while (i < json.length()) {
-                char x = json.charAt(i);
-                if (x == '\\') {
-                    i++;
-                    if (i >= json.length()) break;
-                    char e = json.charAt(i);
-                    if (e == 'n') b.append('\n');
-                    else if (e == 't') b.append('\t');
-                    else if (e == 'r') b.append('\r');
-                    else if (e == 'u') {
-                        try {
-                            b.append((char) Integer.parseInt(json.substring(i + 1, i + 5), 16));
-                            i += 4;
-                        } catch (Throwable t) {
-                        }
-                    } else b.append(e);
-                } else if (x == '"') break;
-                else b.append(x);
-                i++;
-            }
-            return b.toString();
-        } catch (Throwable t) {
-            return "";
-        }
-    }
-
-    /**
-     * 从 playerResponse 里挑最优格式。
-     * 返回 String[3]：{视频url, 音频url, 待求解的原始url}
-     *   - 若格式自带 url，直接填 [0]/[1]
-     *   - 若是 signatureCipher 形态，把解出来的原始地址填 [2] 交给 WebView
-     *   - 若连 cipher 都没有（新版元数据形态），[0]/[2] 都为空
-     */
+    /** 兼容旧调用方。第三项保留位置，未签名的地址不作为直链。 */
     public static String[] pickBestFormats(String pr) {
-        String[] out = new String[]{"", "", ""};
-        if (pr == null) return out;
-        try {
-            String arr = jarrBody(pr, "adaptiveFormats");
-            if (arr.length() == 0) return out;
-            int bestV = -1, bestVbr = -1;
-            int bestA = -1, bestAbr = -1;
-            String cipherRaw = "";
-            int bestCipherBr = -1;
-
-            int pos = 0;
-            while (true) {
-                int s = arr.indexOf('{', pos);
-                if (s < 0) break;
-                int depth = 0;
-                boolean inq = false, esc = false;
-                int e = -1;
-                for (int k = s; k < arr.length(); k++) {
-                    char c = arr.charAt(k);
-                    if (inq) {
-                        if (esc) esc = false;
-                        else if (c == '\\') esc = true;
-                        else if (c == '"') inq = false;
-                    } else {
-                        if (c == '"') inq = true;
-                        else if (c == '{') depth++;
-                        else if (c == '}') {
-                            depth--;
-                            if (depth == 0) {
-                                e = k;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if (e < 0) break;
-                String o = arr.substring(s, e + 1);
-                pos = e + 1;
-
-                String type = jgetStr(o, "type");
-                String url = jgetStr(o, "url");
-                int br = 0;
-                try {
-                    int bi = o.indexOf("\"bitrate\":");
-                    if (bi > 0) {
-                        int bs = bi + 10;
-                        int be = bs;
-                        while (be < o.length() && Character.isDigit(o.charAt(be))) be++;
-                        br = Integer.parseInt(o.substring(bs, be));
-                    }
-                } catch (Throwable t) {
-                }
-                boolean isV = type.startsWith("video");
-                if (url.length() > 0 && url.startsWith("http")) {
-                    if (isV) {
-                        boolean mp4 = type.indexOf("mp4") >= 0;
-                        int score = br + (mp4 ? 5000000 : 0);
-                        if (score > bestVbr) {
-                            bestVbr = score;
-                            bestV = 0;
-                            out[0] = url;
-                        }
-                    } else if (type.startsWith("audio")) {
-                        boolean m4a = type.indexOf("mp4") >= 0;
-                        if (m4a && br > bestAbr) {
-                            bestAbr = br;
-                            out[1] = url;
-                        } else if (bestAbr < 0 && br > 0 && out[1].length() == 0) {
-                            out[1] = url;
-                        }
-                    }
-                }
-                // signatureCipher 形态
-                String cipher = jgetStr(o, "signatureCipher");
-                if (cipher.length() == 0) cipher = jgetStr(o, "cipher");
-                if (cipher.length() > 0 && isV && br > bestCipherBr) {
-                    bestCipherBr = br;
-                    // cipher 里 s 需要签名，url 是基础地址；新版多带 n 参数
-                    String cu = urlDecode(jgetParam(cipher, "url"));
-                    String cn = jgetParam(cipher, "n");
-                    if (cn.length() > 0) cu = cu + "&n=" + cn;
-                    cipherRaw = cu;
-                }
-            }
-            out[2] = cipherRaw;
-        } catch (Throwable t) {
-        }
-        return out;
-    }
-
-    /** 抠 "key":[...] 的数组体（不含外层方括号） */
-    static String jarrBody(String json, String key) {
-        if (json == null) return "";
-        int p = json.indexOf("\"" + key + "\"");
-        if (p < 0) return "";
-        int c = json.indexOf('[', p);
-        if (c < 0) return "";
-        int depth = 0;
-        boolean inq = false, esc = false;
-        for (int i = c; i < json.length(); i++) {
-            char ch = json.charAt(i);
-            if (inq) {
-                if (esc) esc = false;
-                else if (ch == '\\') esc = true;
-                else if (ch == '"') inq = false;
-            } else {
-                if (ch == '"') inq = true;
-                else if (ch == '[') depth++;
-                else if (ch == ']') {
-                    depth--;
-                    if (depth == 0) return json.substring(c + 1, i);
-                }
-            }
-        }
-        return "";
-    }
-
-    /** 从 a=1&b=2 里取参数 */
-    static String jgetParam(String q, String key) {
-        if (q == null) return "";
-        String[] parts = q.split("&");
-        for (String p : parts) {
-            int e = p.indexOf('=');
-            if (e > 0 && p.substring(0, e).equals(key)) return p.substring(e + 1);
-        }
-        return "";
-    }
-
-    static String urlDecode(String s) {
-        try {
-            return java.net.URLDecoder.decode(s, "UTF-8");
-        } catch (Throwable t) {
-            return s;
-        }
+        YtInnerTube.Result r = new YtInnerTube.Result();
+        YtInnerTube.parsePublic(pr, r);
+        return new String[]{r.videoUrl, r.audioUrl, ""};
     }
 
     static String esc(String s) {
