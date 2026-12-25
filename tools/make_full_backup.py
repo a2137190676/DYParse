@@ -36,7 +36,7 @@ SKIP_EXT = {'.apk', '.dex', '.class', '.pyc', '.log', '.bak'}
 SKIP_NAMES = {'android.jar', 'debug.keystore'}  # 体积大且非源码；keystore 另处理
 
 # 只有「含敏感版」才带上的目录
-SENSITIVE_DIRS = {'secret_src', 'server'}
+SENSITIVE_DIRS = {'secret_src'}
 
 # 脱敏替换规则：(正则, 替换文本)
 SCRUB_RULES = [
