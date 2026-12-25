@@ -1,13 +1,13 @@
 {
-  "tag": "v2.2.0",
-  "name": "v2.2.0 全新 UI · 纯本地直连 · 音乐全音质",
-  "body": "## v2.2.0\n\n**新增**\n- 全新 UI：底部悬浮导航 + 玻璃质感，九套主题切换\n- 音乐搜索页：QQ / 酷狗 / 酷我 / Apple / 网易云五平台搜索\n- QQ 音乐、酷狗音乐、酷我音乐、汽水音乐解析\n- 音乐歌手主页解析：酷狗 / 酷我歌手主页进列表页，逐首可解析与下载\n- 全平台画质自选，不再默认最高清\n- 全局字体大小（85%~130%）、自定义字体导入、文件名去表情开关\n- 抖音查看评论：点赞数、回复、IP 属地，可加载更多\n- 抖音主页：WebView 铺满视口手动下滑采集，滑完点「完成」出结果\n\n**优化**\n- 音乐音质补齐：网易云新增臻音全景声 / 沉浸环绕声，酷我新增 Hi-Res 母带\n- QQ 音乐短链展开取歌曲 ID；酷狗音乐分享链从页面取 hash\n- 抖音登录态判定收紧，避免未登录被误判为已登录\n- 抖音主页作品列表只收集不重发，避免触发风控\n\n**修复**\n- YouTube 解析不出直链\n- TikTok 实况图下载成普通图片\n- Instagram 图文 / 视频 / 主页解析失败\n- 微信视频号解析\n- 悬浮球贴边后点击不出、返回键直接退出\n- 列表 / 下载 / 历史页卡片不跟随主题\n- 下载文件相册不显示\n\n**变更**\n- 移除内置服务器与内置代理，全部平台纯本地直连\n\n---\n\n**下载地址**：https://gitee.com/adaaixianzun/dyparse/releases/download/v2.2.0/DYParse-v2.2.0.apk\n\n**反馈群：995434160**\n**TG 群：https://t.me/aacaixukun**\n",
-  "apk": "https://gitee.com/adaaixianzun/dyparse/releases/download/v2.2.0/DYParse-v2.2.0.apk",
-  "apk_github": "https://github.com/a2137190676/DYParse/releases/download/v2.2.0/DYParse-v2.2.0.apk",
-  "released": "2026-12-18",
+  "tag": "v2.2.1",
+  "name": "v2.2.1 画质选择下载生效 · 触感开关",
+  "body": "## v2.2.1\n\n**修复**\n- 下载画质不按所选档：选档后原画探测 / detail 补抓 / 优先级不再覆盖，下载与悬浮球直取所选档\n- 下载前选画质弹窗选完未同步当前档，重复点下载会再弹或取旧档\n- X（推特）解析成功却显示「解析失败」\n- 视频下载完成后自动转存一份（移除 Download/ 镜像，文件只存一份）\n\n**新增**\n- 设置 → 外观 → 点击触感开关（默认开），关闭后点功能控件不震\n\n---\n\n**下载地址**：https://gitee.com/adaaixianzun/dyparse/releases/download/v2.2.1/DYParse-v2.2.1.apk\n\n**反馈群：995434160**\n**TG 群：https://t.me/aacaixukun**\n",
+  "apk": "https://gitee.com/adaaixianzun/dyparse/releases/download/v2.2.1/DYParse-v2.2.1.apk",
+  "apk_github": "https://github.com/a2137190676/DYParse/releases/download/v2.2.1/DYParse-v2.2.1.apk",
+  "released": "2026-12-25",
   "upgrade_notice": {
-    "title": "发现新版本 2.2.0",
-    "message": "v2.2.0 已发布：全新 UI 与九套主题、纯本地直连、音乐全音质与歌手主页解析、抖音主页手动采集。",
-    "until": 2022001
+    "title": "发现新版本 2.2.1",
+    "message": "v2.2.1 已发布：画质选择下载生效、X 解析误报修复、下载双份修复、点击触感开关。",
+    "until": 2022002
   }
 }
