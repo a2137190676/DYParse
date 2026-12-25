@@ -127,6 +127,8 @@ public class MainActivity extends Activity {
     String curMusic="";
     /** 下载前是否弹画质选择（多档时） */
     static final String KEY_DL_PICK_GEAR = "dl_pick_gear";
+    /** 点击功能控件时轻震触感（v2.2.1 新增开关，默认开） */
+    static final String KEY_HAPTIC = "haptic_feedback";
     /** 画质/音质优先级（v2.1.9）：空 = 未设置（下载继续弹选择，播放默认 1080→720 降级） */
     static final String KEY_GEAR_PRIORITY = "gear_priority";
     /** 抖音评论功能开关（默认关）：开启后才显示「评论」按钮 */
@@ -3525,9 +3527,16 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
                     showHintToast("悬浮窗：已加入下载（音乐）");
                     return;
                 }
-                // 悬浮球静默下载：优先级已设置就按优先级取视频档
+                // 悬浮球静默下载：用户手动选过档 → 尊重所选档；否则优先级已设置就按优先级取视频档
+                if(gearPickedByUser && curGearIdx >= 0 && curGearIdx < curGears.size()){
+                    String gu = gearUrl(curGearIdx);
+                    if(gu != null && gu.length() > 0){
+                        url = gu;
+                        DypLog.i("FLOAT_DL_USER_PICK idx=" + curGearIdx + " " + gearLabel(curGearIdx));
+                    }
+                }
                 int prioIdx = gearPreferIdx();
-                if(prioIdx >= 0 && gearUrl(prioIdx).length() > 0){
+                if(!gearPickedByUser && prioIdx >= 0 && gearUrl(prioIdx).length() > 0){
                     url = gearUrl(prioIdx);
                     DypLog.i("FLOAT_DL_PRIO idx=" + prioIdx + " " + gearLabel(prioIdx));
                 }
@@ -4833,7 +4842,7 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
             bn.setTypeface(null, android.graphics.Typeface.BOLD);
             bn.setTextColor(pal[5]);
             TextView bs = new TextView(this);
-            bs.setText("v2.2.0 · 纯本地直连 · " + PLATFORM_LIST.length + " 平台");
+            bs.setText("v2.2.1 · 纯本地直连 · " + PLATFORM_LIST.length + " 平台");
             bs.setTextSize(12); bs.setTextColor(pal[6]);
             bt.addView(bn); bt.addView(bs);
             brand.addView(bt);
@@ -4921,6 +4930,12 @@ DypLog.i("PROFILE_AUTO " + u.substring(0, Math.min(120, u.length())));
                     UiPrefs.setStripEmoji(MainActivity.this, !UiPrefs.stripEmoji(MainActivity.this));
                     buildSettingsPage();
                 }});
+        addSettingRow("点击触感",
+            hapticOn()
+                ? "已开启 · 点击功能控件时轻震"
+                : "已关闭 · 点击不震动",
+            new View.OnClickListener(){
+                public void onClick(View v){ setHaptic(!hapticOn()); buildSettingsPage(); }});
 
         addSettingSection("音频与画质");
         addSettingRow("画质/音质优先级", gearPriorityLabel(),
@@ -11768,7 +11783,15 @@ void showMediaNow(){
 /** 内置的更新日志文案（随版本更新，与 CHANGELOG.md 保持同步） */
     static String changelogText(){
         return
-              "【v2.2.0】纯本地直连 + 画质自选 + 外观自定义\n"
+              "【v2.2.1】画质选择下载生效 + 触感开关\n"
+              + "修复\n"
+              + "· 下载画质不按所选档：选档后原画探测/detail 补抓/优先级不再覆盖，下载与悬浮球直取所选档\n"
+              + "· 下载前选画质弹窗选完未同步当前档，重复点下载会再弹或取旧档\n"
+              + "· X（推特）解析成功却显示「解析失败」\n"
+              + "· 视频下载完成后自动转存一份（移除 Download/ 镜像，文件只存一份）\n"
+              + "新增\n"
+              + "· 设置→外观→点击触感开关（默认开），关闭后点功能控件不震\n"
+              + "【v2.2.0】纯本地直连 + 画质自选 + 外观自定义\n"
              + "新增\n"
              + "· 音乐搜索页：平台/API/自定义地址/音质切换，失败显示接口原因（设置入口）\n"
              + "· 全新UI：底部悬浮导航+九套主题+功能点击触感（主题模式/主题色已移除）\n"
@@ -13474,6 +13497,11 @@ void showMediaNow(){
                         curShort = Math.min(parseLong(curGears.get(0)[5], 0), parseLong(curGears.get(0)[6], 0));
                     }
                     long newShort = Math.min(nw, nh);
+                    // v2.2.1：用户已手动选档时不覆盖，尊重选择
+                    if(gearPickedByUser){
+                        DypLog.i("DETAIL_MOBILE_SKIP user picked gear, keep " + gearLabel(curGearIdx));
+                        return;
+                    }
                     if(newShort > curShort){
                         DypLog.i("DETAIL_MOBILE_UPGRADE " + curShort + " -> " + newShort);
                         curPlay = mvurl;
@@ -14968,7 +14996,7 @@ void showMediaNow(){
             // 原画探测放到后台线程（主线程发网络请求会 NetworkOnMainThreadException）。
             // 探到了再替换 curPlay / curDlPlay，此时用户可能已经在看档位流，不阻塞。
             final String vUriBg = curVidUri;
-            if(vUriBg.length() > 0){
+            if(vUriBg.length() > 0 && !gearPickedByUser){
                 new Thread(new Runnable(){ public void run(){
                     try{
                         final String orig = pickOriginalQuality(vUriBg, curPlay, 0);
@@ -14976,6 +15004,8 @@ void showMediaNow(){
                             DypLog.i("PLAY_ORIGINAL " + orig.substring(0, Math.min(70, orig.length())));
                             h.post(new Runnable(){ public void run(){
                                 if(orig.equals(curPlay)) return;
+                                // v2.2.1：探测期间用户已手动选了画质档，不得覆盖
+                                if(gearPickedByUser){ DypLog.i("PLAY_ORIGINAL_SKIP user picked gear"); return; }
                                 curPlay = orig;
                                 curFallbackPlay = "";      // 原画成功就别再降级到 1080p
                                 startedUrl = "";           // 清掉「同一地址不重复起播」的锁
@@ -14996,7 +15026,7 @@ void showMediaNow(){
                 topShort = (int)Math.min(parseLong(curGears.get(0)[5], 0), parseLong(curGears.get(0)[6], 0));
             }
             DypLog.i("MOBILE_CHECK id=" + fid + " gears=" + curGears.size() + " topShort=" + topShort);
-            if(!ytSelected && fid.length() > 0 && topShort < 1400){
+            if(!ytSelected && fid.length() > 0 && topShort < 1400 && !gearPickedByUser){
                 // 延时等 WebView 页面稳定，再发移动端 detail
                 h.postDelayed(new Runnable(){ public void run(){
                     try{ fetchDetailMobile(fid); }catch(Throwable t){ DypLog.i("MOB_ERR " + t); }
@@ -16188,6 +16218,7 @@ webDone=false;
         // 点「画质」看到的全是上一条的地址
         curGears.clear();
         curGearIdx = 0;
+        gearPickedByUser = false;   // v2.2.1：新作品重置手动选档标记
         if(btnGear != null) btnGear.setVisibility(View.GONE);
         curXVideos.clear(); curXVidDur.clear(); curXVidSize.clear();
         curSession = null;
@@ -18434,6 +18465,7 @@ if(MiscParser.isMiscUrl(url)){
                         } else {
                             s("完成(X) 纯文字推");
                         }
+                    } else {
                         s("X 解析失败：" + v.err);
                         showHintToast(v.err.length() > 0 ? v.err : "X 解析失败");
                     }
@@ -18737,6 +18769,8 @@ if(MiscParser.isMiscUrl(url)){
     java.util.List<String[]> curGears = new java.util.ArrayList<String[]>();
     /** 当前正在播的是第几档（默认 0 = 最高画质） */
     int curGearIdx = 0;
+    /** 用户是否手动选过画质档（v2.2.1：选过则下载按所选档、后台原画探测不再覆盖） */
+    boolean gearPickedByUser = false;
     /** 当前档位是不是「按 vid 合成」的兜底档（非平台真实下发的 bit_rate） */
     boolean synthGearMode = false;
 
@@ -18744,6 +18778,7 @@ if(MiscParser.isMiscUrl(url)){
     void parseGears(String json){
         curGears.clear();
         curGearIdx = 0;
+        gearPickedByUser = false;
         synthGearMode = false;
         if(json == null || json.length() < 5) return;
         try{
@@ -18805,6 +18840,7 @@ if(MiscParser.isMiscUrl(url)){
         if(vid == null || vid.length() == 0) return;
         curGears.clear();
         curGearIdx = 0;
+        gearPickedByUser = false;
         synthGearMode = true;
         // 档位名, 短边像素（用于标签推算）, 宽, 高
         String[][] defs = {
@@ -20427,6 +20463,7 @@ if(videoSurface == null || !videoSurface.isValid()){
 
     @Override public boolean dispatchTouchEvent(android.view.MotionEvent ev){
         if(ev != null && ev.getActionMasked() == android.view.MotionEvent.ACTION_DOWN
+                && hapticOn()
                 && isClickableAt(getWindow().getDecorView(), ev.getRawX(), ev.getRawY())){
             try{
                 android.os.Vibrator vib = (android.os.Vibrator)
@@ -22650,7 +22687,23 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
     void warnBigOverseas(final Runnable then){ then.run(); }
 
     /** 下载：视频 → mp4；图集 → 多选列表；实况图 → 封装实况照片 */
+    long lastDlClickMs = 0L;
+    String lastDlClickTarget = "";
     void doDownload(){
+        // 同目标防抖：解析完成自动下载 + 用户手动点下载会在极短时间内连着触发，
+        // 造成「一个文件下两遍」。2 秒内同一 curPlay/imgUrls[0] 的第二次调用直接跳过。
+        String dlTarget = (curPlay == null ? "" : curPlay)
+                + "|" + (imgUrls != null && imgUrls.size() > 0 ? imgUrls.get(0) : "");
+        long nowDl = System.currentTimeMillis();
+        if(dlTarget.equals(lastDlClickTarget) && nowDl - lastDlClickMs < 2000L){
+            DypLog.i("DL_BTN_DEBOUNCE 跳过重复下载 target=" + dlTarget.substring(0, Math.min(60, dlTarget.length())));
+            return;
+        }
+        lastDlClickMs = nowDl;
+        lastDlClickTarget = dlTarget;
+        DypLog.i("DL_BTN_CLICK curPlay=" + (curPlay == null ? 0 : curPlay.length())
+                + " imgs=" + (imgUrls == null ? 0 : imgUrls.size())
+                + " q=" + downloadQueue.size() + " running=" + dlRunning);
         // 下载前先确保有存储权限（没有就申请，避免"能播不能下"）
         if(!ensureStoragePerm()){
             DiagLog.w(DiagLog.M_DOWNLOAD, "下载被暂缓 | 已向用户申请存储权限，授权后会提示重试");
@@ -22677,6 +22730,18 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
         //   MV（curIsMv=true）例外：走视频 mp4 分支
         if(isMusicPlatform() && !curIsMv){
             final String murl = curPlay;
+            // v2.2.1：用户已手动选档，直接下所选档
+            if(gearPickedByUser && curGearIdx >= 0 && curGearIdx < curGears.size()){
+                String gu = gearUrl(curGearIdx);
+                if(gu != null && gu.length() > 0){
+                    String ext = extForGear(curGearIdx);
+                    DypLog.i("MUSIC_USER_PICK idx=" + curGearIdx + " " + curGears.get(curGearIdx)[0]);
+                    enqueueDownloadWithAudio(gu, "音频", ext, "音乐", "", "");
+                    s("已加入下载队列（音乐·" + ext + "）");
+                    showHintToast("音质：" + curGears.get(curGearIdx)[0]);
+                    return;
+                }
+            }
             // 优先级已设置（v2.1.9）：自动按优先级取音质档，不弹窗
             int prioIdx = gearPreferIdx();
             if(prioIdx >= 0 && gearUrl(prioIdx).length() > 0){
@@ -22704,6 +22769,7 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
                             curGearIdx = which;
                             curPlay = u;
                             startedUrl = "";
+                            gearPickedByUser = true;   // v2.2.1：手动选音质档，后续下载按所选
                             DypLog.i("MUSIC_PICK idx=" + which + " " + curGears.get(which)[0]);
                             String ext = extForGear(which);
                             enqueueDownloadWithAudio(u, "音频", ext, "音乐", "", "");
@@ -22724,6 +22790,20 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
         // 视频（无图集）：大文件提醒后直接下 mp4（分类：视频）
         if(!hasImgs){
             warnBigOverseas(new Runnable(){ public void run(){
+                // v2.2.1：用户已手动选过画质档 → 直接下所选档，不再被优先级/弹窗/原画探测劫持
+                if(gearPickedByUser && curGearIdx >= 0 && curGearIdx < curGears.size()){
+                    String gu = gearUrl(curGearIdx);
+                    if(gu != null && gu.length() > 0){
+                        DypLog.i("DL_GEAR_USER_PICK idx=" + curGearIdx + " " + gearLabel(curGearIdx));
+                        if(YtParser.isYtUrl(curUrl) || YtParser.isRelay(gu)){
+                            enqueueYoutube(gu, "视频", curId, curDesc);
+                        } else {
+                            String au = (curAudio != null && curAudio.startsWith("http")) ? curAudio : "";
+                            enqueueDownloadWithAudio(gu, "视频", extOf(gu), "视频", "", au);
+                        }
+                        return;
+                    }
+                }
                 if(YtParser.isYtUrl(curUrl) || YtParser.isRelay(curPlay)){
                     final int request = ytRequestGeneration;
                     int pref = gearPreferIdx();
@@ -22767,6 +22847,7 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
                     final String auF = au;
                     chooseDyQualityThenDownload(rawP, fbP, uriP,
                         new Runnable(){ public void run(){
+                            gearPickedByUser = true;   // v2.2.1：用户选了原画，下载按原画
                             enqueueDownloadWithAudio(rawP, "视频", extOf(rawP), "视频", "", auF);
                         }},
                         new Runnable(){ public void run(){
@@ -22778,6 +22859,7 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
                                 pick = rawP;
                             }
                             DypLog.i("DL_PICK_1080 " + pick.substring(0, Math.min(60, pick.length())));
+                            gearPickedByUser = true;   // v2.2.1：用户选了 1080p，后续按所选
                             enqueueDownloadWithAudio(pick, "视频", "mp4", "视频", "", auF);
                         }});
                     return;
@@ -23205,6 +23287,7 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
     int applyGearsFrom(java.util.List<String[]> src){
         curGears.clear();
         curGearIdx = 0;
+        gearPickedByUser = false;   // v2.2.1：新档位列表重置手动选档标记
         synthGearMode = false;
         if(src == null || src.size() == 0) return 0;
         int added = 0;
@@ -23289,6 +23372,7 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
             curGears.clear();
             curGears.addAll(out);
             if(curGearIdx >= curGears.size()) curGearIdx = 0;
+            gearPickedByUser = false;   // v2.2.1：去重后档位变了，手动选档标记作废
             DypLog.i("GEARS_DEDUPE before=" + before + " after=" + curGears.size());
         }
     }
@@ -23350,6 +23434,16 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
 
     void setDlPickGear(boolean on){
         getSharedPreferences(SP, MODE_PRIVATE).edit().putBoolean(KEY_DL_PICK_GEAR, on).apply();
+    }
+    // ===== 点击触感开关（v2.2.1） =====
+    /** 轻震触感是否开启（默认开） */
+    boolean hapticOn(){
+        try{ return getSharedPreferences(SP, MODE_PRIVATE).getBoolean(KEY_HAPTIC, true); }
+        catch(Throwable t){ return true; }
+    }
+
+    void setHaptic(boolean on){
+        getSharedPreferences(SP, MODE_PRIVATE).edit().putBoolean(KEY_HAPTIC, on).apply();
     }
     // ===== 抖音评论开关 =====
     /** 评论功能是否已开启（默认关，用户必须手动开启） */
@@ -24444,6 +24538,8 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
     void applyGearPriorityAuto(){
         try{
             if(curGears.size() <= 1) return;
+            // v2.2.1：用户已手动选档，自动取档不得覆盖
+            if(gearPickedByUser) return;
             int idx = gearPreferIdx();
             if(idx >= 0){
                 String u = gearUrl(idx);
@@ -24561,6 +24657,7 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
         curGearIdx = idx;
         curPlay = u;
         startedUrl = "";
+        gearPickedByUser = true;   // v2.2.1：手动选档，后续下载/原画探测都尊重这个选择
         playFallbackDone = true;   // 用户手动选的档，不要再自动降级
         DypLog.i("GEAR_PICK idx=" + idx + " " + gearLabel(idx)
                 + " url=" + u.substring(0, Math.min(70, u.length())));
@@ -24592,6 +24689,8 @@ btnDlAll.setOnClickListener(new View.OnClickListener(){ public void onClick(View
                     d.dismiss();
                     String u = gearUrl(which);
                     if(u == null || u.length() == 0){ showHintToast("这一档没有可用地址"); return; }
+                    curGearIdx = which;        // v2.2.1：同步当前档，后续再下载取同档
+                    gearPickedByUser = true;   // v2.2.1：下载所选档，后续原画探测不再覆盖
                     DypLog.i("GEAR_PICK_DL idx=" + which + " " + gearLabel(which));
                     cb.run(u, which);
                 }
@@ -25281,6 +25380,7 @@ final String pfx;
         t.plat = platOf(url);
         // 文件名优先用当次解析出的标题（去 emoji / 特殊符号），无标题回落 平台id_tag
         try{ t.nameBase = taskStableName(url, tag, "", curDesc); }catch(Throwable e){}
+        if(dlAlreadyQueued(t)){ DypLog.i("DL_DUP_SKIP " + dlTaskKey(t) + " name=" + t.nameBase); return; }
         downloadQueue.add(t);
         DypLog.i("DL_QUEUE_SINGLE + " + tag + " cat=" + cat);
         saveDlTasks();
@@ -25304,6 +25404,7 @@ final String pfx;
         try{ InnerDownloader.clearCancel(t.url); dlDeleted.remove(dlTaskKey(t)); }catch(Throwable te){}
         t.silent = true;
         t.plat = platOf(url);
+        if(dlAlreadyQueued(t)){ DypLog.i("DL_DUP_SKIP " + dlTaskKey(t) + " name=" + t.nameBase); return; }
         downloadQueue.add(t);
         DypLog.i("DL_QUEUE_SINGLE_AUDIO + " + tag + " cat=" + cat);
         saveDlTasks();
@@ -25543,6 +25644,7 @@ final String pfx;
         try{ InnerDownloader.clearCancel(t.url); dlDeleted.remove(dlTaskKey(t)); }catch(Throwable te){}
         t.plat = platOf(url);
         try{ t.nameBase = taskStableName(url, tag); }catch(Throwable e){}
+        if(dlAlreadyQueued(t)){ DypLog.i("DL_DUP_SKIP " + dlTaskKey(t) + " name=" + t.nameBase); return; }
         downloadQueue.add(t);
         DypLog.i("DL_QUEUE + " + tag + " cat=" + cat + " plat=" + t.plat
                 + " 总计=" + downloadQueue.size());
@@ -25576,6 +25678,7 @@ final String pfx;
         }
         // 文件名：优先用当次解析出的标题（curDesc），失败回落到 平台id_tag
         try{ t.nameBase = taskStableName(url, tag, "", curDesc); }catch(Throwable e){}
+        if(dlAlreadyQueued(t)){ DypLog.i("DL_DUP_SKIP " + dlTaskKey(t) + " name=" + t.nameBase); return; }
         downloadQueue.add(t);
         saveDlTasks();
         DypLog.i("DL_QUEUE + " + tag + " cat=" + cat + " audio=" + (audioUrl.length() > 0) + " 总计=" + downloadQueue.size());
@@ -25656,6 +25759,7 @@ final String pfx;
             t.plat = platOf(url);
         }
         try{ t.nameBase = taskStableName(url, tag, stableId, title); }catch(Throwable e){}
+        if(dlAlreadyQueued(t)){ DypLog.i("DL_DUP_SKIP " + dlTaskKey(t) + " name=" + t.nameBase); return; }
         downloadQueue.add(t);
         saveDlTasks();
         DypLog.i("DL_QUEUE + " + tag + " cat=" + cat + " plat=" + t.plat
@@ -26176,6 +26280,33 @@ final String pfx;
     static String dlTaskKey(DlTask t){
         if(t == null) return "";
         return (t.url == null ? "" : t.url) + "|" + (t.tag == null ? "" : t.tag);
+    }
+
+    /** 入队去重：同一个「目标文件」已在队列/正在下载/待恢复里就别再加。
+     *  优先按 nameBase（稳定文件名）判定——抖音直链带签名每次都不同，
+     *  只用 url 去重挡不住「同一作品解析两次得到两条不同直链」。
+     *  nameBase 为空时才退回 url+tag。
+     *  注意 dlDeleted 里的任务不算存在——用户删掉后重新点下载要能再入队。 */
+    boolean dlAlreadyQueued(DlTask t){
+        if(t == null) return false;
+        String nb = (t.nameBase == null ? "" : t.nameBase.trim());
+        String uk = dlTaskKey(t);
+        if(nb.length() == 0 && uk.length() == 0) return false;
+        java.util.List<DlTask>[] pools = new java.util.List[]{
+            downloadQueue, dlInFlight, dlSavedPending
+        };
+        for(java.util.List<DlTask> pool : pools){
+            synchronized(pool){
+                for(DlTask q : pool){
+                    if(nb.length() > 0){
+                        String qb = (q.nameBase == null ? "" : q.nameBase.trim());
+                        if(nb.equals(qb)) return true;
+                    }
+                    if(uk.equals(dlTaskKey(q))) return true;
+                }
+            }
+        }
+        return false;
     }
     /** 本次下载实际落盘的目录集合（按顺序去重），用于完成时显示完整路径 */
     final java.util.LinkedHashSet<String> savedDirs = new java.util.LinkedHashSet<String>();
@@ -27126,6 +27257,15 @@ final String pfx;
 
     void mirrorToGallery(final File f){
         if(f == null || !f.exists() || inGalleryDir(f.getAbsolutePath())) return;
+        // 音频不镜像：音乐/音频已按平台分类目录保存并 scanFile 收录，
+        // 再复制一份到 Download/ 只会让文件管理器里出现两个相同文件
+        // （用户反馈「明明只下载了一次，但会有两个」）。
+        String n = f.getName().toLowerCase();
+        if(n.endsWith(".mp3") || n.endsWith(".flac") || n.endsWith(".m4a")
+                || n.endsWith(".wav") || n.endsWith(".aac") || n.endsWith(".ogg")) {
+            DypLog.i("MIRROR_SKIP_AUDIO " + f.getName());
+            return;
+        }
         new Thread(new Runnable(){ public void run(){
             String sub = f.getParentFile() == null ? "" : f.getParentFile().getName();
             String plat = (f.getParentFile() != null
@@ -27151,7 +27291,12 @@ final String pfx;
                     }
                 });
             DypLog.i("SCAN request " + f.getName());
-            mirrorToGallery(f);
+            // 不再自动镜像到 Download/：scanFile 已把文件收进媒体库，
+            // 相册与文件管理器都能看到；镜像只会造出第二份相同文件
+            // （用户反馈「明明只下载了一次，但会有两个」）。
+            // 目录不可写（分区存储兜底）时的搬迁由 runOneTask 的
+            // ScopedStore.saveToDownloads 分支负责，不走这里。
+            DypLog.i("MIRROR_SKIP_AUTO " + f.getName());
         }catch(Throwable t){
             DypLog.i("SCAN_ERR " + t);
         }
