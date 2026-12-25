@@ -1,20 +1,10 @@
 
-# Build tools (auto-downloaded)；inject_srv.py 属于构建流程，需进仓库
+# Build tools (auto-downloaded)
 tools/r8.jar
 tools/*.jar
 
-# 内置服务器地址（仅本地编译用，不进开源仓库）
-secret_srv.txt
-
-# 私有凭据目录（真版 SrvSecret/SrvCert + 生成脚本，不进开源仓库）
+# 私有凭据目录（第三方平台 API 密钥真版，不进开源仓库）
 secret_src/
-
-# 服务器实现与凭据（server.py 含鉴权逻辑，uifid/auth/cert 含真实凭据）
-server/
-server/__pycache__/
-
-# 含真实凭据的混淆类：仓库里只留空壳占位版
-# （构建时由 secret_src/ 覆盖，构建完 build.sh 自动恢复空壳）
 
 # 构建产物
 build/
